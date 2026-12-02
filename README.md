@@ -1,0 +1,230 @@
+# Heaven's Python SDK
+
+A client for Heaven's HTTPS command API ([HTTP API guide](https://heaven.dev/docs/http-api)).
+It uses only Python's standard library and runs on Python 3.9 and later.
+
+Install it with `pip install heaven-sdk`.
+
+## Use
+
+```python
+from heaven import Heaven
+
+client = Heaven()  # HEAVEN_API_KEY; HEAVEN_DOMAIN, or heaven.dev
+
+created = client.computers.create("blog", pool="web")
+op = client.operations.wait(created.operation)        # up to 10 minutes
+result = client.exec("blog", "uname -a")
+print(result.exit_code, result.text)
+
+for c in client.computers.iter(pool="web", states=["failed"]):
+    print(c.name, c.state_message)
+
+client.computers.delete("blog")
+```
+
+[`examples/quickstart.py`](examples/quickstart.py) creates a Computer,
+runs a command in it and deletes it:
+
+```sh
+HEAVEN_API_KEY=heaven1... python examples/quickstart.py my-first-box --pool web
+```
+
+| Method | Request | Answers |
+| --- | --- | --- |
+| `computers.list(pool=, tag=, pattern=, states=, shared=, organization=, limit=, after=)` | `GET /v1/computer/` | `ComputerPage`: `computers`, `total` and `next` |
+| `computers.iter(page_size=100, **filters)` | the same, page by page | each `Computer` |
+| `computers.get(name)` | `GET /v1/computer/?computer=NAME` | `ComputerDetails`, with its latest `operations` |
+| `computers.create(name, pool=, request_id=, **fields)` | `POST /v1/computer/create` | `Accepted`: `operation`, `request_id`, `ssh_dest` and `url` |
+| `computers.delete(*names, request_id=)` | `POST /v1/computer/delete` | `DeleteResult`: one result per Computer |
+| `operations.get(id)`, `operations.wait(id_or_op, timeout=600)` | `GET /v1/operation/` | `Operation` or `OperationGroup` |
+| `exec(computer, command, stdin=)` | `POST /v1/computer/exec` | `ExecResult`: `output` (bytes), `exit_code` and `text` |
+| `exec_stream(computer, command, stdin=, timeout=3660)` | the same, `Accept: application/x-ndjson` | `ExecStream`: each `OutputChunk` as it is written, then `exit_code` |
+| `files.upload(computer, path, source, mode=)`, `files.upload_file(computer, local_path, path, mode=)` | `POST /v1/computer/exec?upload=PATH`, the file as the body | `UploadResult`: `path` and `bytes` |
+| `files.download(computer, path, out)`, `files.download_file(computer, path, local_path)` | `GET /v1/computer/exec?download=PATH` | the bytes written |
+| `command(name, fields, request_id=)` | the command's route in the catalog | `Response`: `data` and headers |
+
+Each typed answer keeps the whole decoded `data` in `raw`, so a field
+Heaven adds is there before the SDK names it. `create()` makes one
+Computer. For `count`, `names` or `dry_run`, and for every other command,
+use `command()` with the fields as the
+[command reference](https://heaven.dev/docs/reference/commands) names them:
+
+```python
+client.command("pool rename", {"pool": "web", "name": "www"})
+client.command("restart", {"computers": ["a", "b"]})
+client.command("pool view", {"pool": "web"}).data
+```
+
+`command()` reads the catalog (`GET /v1/command/`) once, the way the `heaven`
+program does, and sends each command to its route. A command added to
+Heaven works without a new SDK release.
+
+## Streamed exec
+
+`exec_stream` gives a command's output as it is written, standard output
+and standard error apart, for a command that runs longer than `exec`'s 30
+seconds (up to the lobby's hour) or whose output you want as it comes:
+
+```python
+with client.exec_stream("blog", "make test") as run:
+    for chunk in run:  # OutputChunk: stream is "stdout" or "stderr", data is bytes
+        (sys.stderr if chunk.stream == "stderr" else sys.stdout).buffer.write(chunk.data)
+    print("exit", run.exit_code)  # or: run.copy_to(sys.stdout.buffer, sys.stderr.buffer)
+```
+
+- `data` is bytes as written, not whole lines. A non-zero exit is
+  `exit_code`, not an exception.
+- A refusal before the command starts (a missing or paused Computer, a key
+  without `exec`, a busy host) raises the usual `HeavenError` subclass from
+  `exec_stream` itself.
+- Once output has begun, a stream that ends without an exit status raises
+  `ExecStreamError`, an `UnknownOutcomeError`, while you read it.
+  `from_heaven` is true for the lobby's own error line, whose message says
+  what happened, and false for a connection cut, a line that cannot be
+  read, or the timeout. The command may have run: check inside the
+  Computer before running it again.
+- It is sent once and never again, and output already given is not given
+  again.
+- Leaving the `with` block, or breaking out of the loop, before the exit
+  status ends the request, which stops the command. `close()` from another
+  thread does too.
+- `timeout` bounds the whole stream (61 minutes: the lobby stops a streamed
+  command after an hour, and the minute more lets its last line arrive),
+  apart from the client's `timeout` for other requests.
+
+## Files
+
+```python
+client.files.upload_file("blog", "site.tar", "/srv/site.tar", mode=0o644)
+client.files.upload("blog", "/etc/app.conf", b"port = 8080\n")
+client.files.download_file("blog", "/var/log/app.log", "app.log")
+client.files.download("blog", "/var/log/app.log", sys.stdout.buffer)
+```
+
+Files move as `scp` moves them, as the user a command runs as, and need
+what `exec` needs: the `exec` command and a running Computer. They stream,
+so a file of any size takes the same memory, and a transfer takes as long
+as it keeps moving: the client's `timeout` bounds a wait with no progress,
+not the whole transfer.
+
+- **Upload.** The source is bytes, a binary file (sent from where it
+  stands), or an iterable of bytes read to its end. A refusal (a missing
+  Computer, a path it may not write) arrives before any of it is read.
+  Heaven writes beside the old file and renames over it once the bytes are
+  whole, so a refused or broken upload leaves the old file as it was.
+  `mode` (`0o644` or `"0644"`) sets the permissions; without it a file
+  already there keeps its own.
+- **Sending an upload again** is harmless, so one whose connection failed
+  is sent again when its source can be read again: bytes, or a file that
+  can seek (`upload_file`'s is). A pipe, a socket or a generator is read
+  once. Its answer lost after it was sent whole is `UnknownOutcomeError`
+  (read the file to see whether it changed); broken before then, it is
+  `UnavailableError`, and the file is unchanged. An error from the source
+  itself is raised as it is.
+- **Download.** A missing or unreadable file is refused (`NotFoundError`,
+  `DeniedError`) before any byte. `download` writes to any binary file as
+  the bytes arrive and answers how many it wrote; one cut short raises
+  `DownloadCutError` (an `UnavailableError`, with `bytes`, how many
+  arrived) after writing those, so a caller that keeps what it wrote
+  discards it then. `download_file` writes beside the local file and
+  renames over it once whole, keeping a replaced file's permissions, so a
+  refusal or a download cut short leaves a file already there as it was;
+  one cut short starts over. `download` is sent again only while no byte
+  has arrived.
+- Uploads and downloads connect directly: unlike other requests, they
+  don't go through a proxy set in `HTTPS_PROXY`.
+
+## Errors
+
+A refusal raises one subclass of `HeavenError` for each `kind`:
+`InvalidError`, `UnauthenticatedError`, `DeniedError`,
+`PaymentRequiredError`, `NotFoundError`, `ConflictError`,
+`OverCapacityError`, `AccessListFullError`, `BusyError`,
+`RateLimitedError`, `UnavailableError` and `UnknownOutcomeError`. Each keeps
+every field the lobby sent: `message`, `status`, `request_id`,
+`operation_id`, `url` (the payment page), `action` (`command` and `line`,
+the command the message suggests), `retry_after`, and `heaven_request_id`,
+which you quote to support. The `error` object as sent is in `body`.
+
+```python
+from heaven import HeavenError, PaymentRequiredError
+
+try:
+    client.command("pool start", {"pool": "web"})
+except PaymentRequiredError as e:
+    print("Pay at", e.url)
+except HeavenError as e:
+    print(e.kind, e.message, e.action.line if e.action else "")
+```
+
+A delete that some Computers refuse is not raised. Each refused Computer's
+`error` is in `result.failed`. A command that exits non-zero in `exec` is
+its result (`exit_code`), not an error.
+
+## Retries and request IDs
+
+A change that takes a request ID (`create`, `delete`, `restart`, the
+snapshot changes and purchases: [HTTP API guide](https://heaven.dev/docs/reference/retries))
+always carries one as its `Idempotency-Key`. The SDK makes the ID when you
+pass none, and the answer and any error carry it. Sending the change again
+with the same ID answers the first attempt. It never makes a second
+Computer, operation or purchase.
+
+```python
+rid = Heaven.new_request_id()
+try:
+    client.computers.create("blog", pool="web", request_id=rid)
+except UnknownOutcomeError:
+    client.computers.create("blog", pool="web", request_id=rid)  # the same create
+```
+
+The SDK sends a request again by itself, up to `max_retries` (2) more times,
+waiting `retry_after` (from the body or `Retry-After`) or backing off from
+half a second. A `retry_after` over `max_retry_wait` (30 s) is raised at
+once.
+
+| Request | Sent again after |
+| --- | --- |
+| A read (`GET`), or a change with a request ID | a lost connection, a timeout, an answer that isn't Heaven's (a proxy's 429 or 5xx, or one cut short), or Heaven's `busy`, `rate_limited`, `unavailable` or `unknown` |
+| Any other change, `exec` included | a connection that was never made, or Heaven's own `busy`, `rate_limited` or `unavailable`, which say nothing changed |
+
+A change without a request ID whose answer is lost, cut short or not
+Heaven's raises `UnknownOutcomeError` and is never sent again. A command in
+`exec` may have run, so check inside the Computer before repeating it.
+`request()`, the low-level call under every method, follows the same
+rules by default. It refuses `retry="idempotent"` for a change without a
+`request_id`.
+
+## The credential
+
+- The key goes only to the client's origin, over HTTPS. `http://` is
+  refused except to a loopback address (tests).
+- Redirects are never followed. A 3xx is raised as `HeavenError` with
+  `kind` `"redirect"`, so neither the key nor a change's body goes
+  anywhere else.
+- `request()` takes only a path on that origin. A path with its own host,
+  query, fragment or `..` is refused.
+- `repr(client)` shows the origin, never the key.
+
+## Not in this version
+
+- Resuming a streamed `exec` whose stream was cut.
+- `export`, a Computer's whole disk.
+- Live reads (`/v1/events`) and the operation stream.
+- Typed methods beyond Computers, operations and `exec`. `command()` reaches
+  the rest.
+- Async. Each request opens its own connection (`urllib`).
+
+## Tests
+
+```sh
+python3 -m unittest discover -s sdk/python/tests
+```
+
+The tests run the SDK against a stand-in lobby on a loopback port, with a
+dummy key. Its answers in `tests/fixtures` are copied from the lobby's own
+(`web/apps/docs/generated/responses.json`). In this repository a test fails
+when they, or the routes the SDK sends to, differ from the lobby's
+(`tests/api_routes.json`, `internal/commandinput/request_id_commands.json`).
+When that happens, copy them again.

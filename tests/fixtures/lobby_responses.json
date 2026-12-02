@@ -1,0 +1,157 @@
+{
+  "computers/create": {
+    "data": {
+      "name": "my-site",
+      "operation": {
+        "computer_id": "d2f29c29-7e7a-4106-a67d-4f3b80b8b493",
+        "created_at": "2026-11-16T12:00:00Z",
+        "id": "76ca564a-861b-46fa-aea6-9157162e8659",
+        "kind": "create",
+        "revision": 1,
+        "state": "accepted"
+      },
+      "request_id": "create-my-site",
+      "ssh_dest": "my-site@heaven.dev",
+      "url": "https://my-site.heaven.dev"
+    },
+    "version": 1
+  },
+  "computers/delete": {
+    "data": {
+      "recovery": "Its disk and snapshots are deleted and its addresses stop working. Its name stays held for this account for 12 hours; after that, any account can take it.",
+      "request_id": "ae653002-20ab-46f8-aaee-3bf1a0fc0fcc",
+      "results": [
+        {
+          "backup": {
+            "restorable": false
+          },
+          "computer": {
+            "id": "3f1c9e2a-7b4d-4c8e-9a6f-2d5b8e1c7a90",
+            "name": "my-site"
+          },
+          "operation": {
+            "computer_id": "3f1c9e2a-7b4d-4c8e-9a6f-2d5b8e1c7a90",
+            "created_at": "2026-11-16T12:00:00Z",
+            "id": "deafe7d6-ee72-410a-ab53-10daa7e816a7",
+            "kind": "delete",
+            "revision": 2,
+            "state": "accepted"
+          }
+        },
+        {
+          "backup": {
+            "restorable": false
+          },
+          "computer": {
+            "id": "8a2d6f4b-1e3c-4b7a-8d9e-5c0f3a6b2e14",
+            "name": "my-api"
+          },
+          "operation": {
+            "computer_id": "8a2d6f4b-1e3c-4b7a-8d9e-5c0f3a6b2e14",
+            "created_at": "2026-11-16T12:00:00Z",
+            "id": "918ff1da-4685-4523-acef-87335f8881d8",
+            "kind": "delete",
+            "revision": 2,
+            "state": "accepted"
+          }
+        }
+      ]
+    },
+    "version": 1
+  },
+  "computers/restart": {
+    "data": {
+      "operation": {
+        "computer_id": "3f1c9e2a-7b4d-4c8e-9a6f-2d5b8e1c7a90",
+        "created_at": "2026-11-16T12:00:00Z",
+        "id": "90760fa5-9cd9-4243-af3d-d7cebcd7604f",
+        "kind": "restart",
+        "revision": 2,
+        "state": "accepted"
+      },
+      "request_id": "118fe705-30ab-4d9d-a973-942418b536bd"
+    },
+    "version": 1
+  },
+  "computers/view": {
+    "data": {
+      "computers": [
+        {
+          "access": "owner",
+          "created_at": "2026-11-16T11:00:00Z",
+          "health": {
+            "ssh": "answering"
+          },
+          "id": "8a2d6f4b-1e3c-4b7a-8d9e-5c0f3a6b2e14",
+          "image": "2026.10.31-1",
+          "name": "my-api",
+          "pool": "web",
+          "pool_id": "pool-72af6cc84286403e",
+          "sharing": {
+            "links": 0,
+            "people": 0,
+            "public": false,
+            "website_access": "private"
+          },
+          "size": {
+            "disk_bytes": 100000595968,
+            "memory_mib": 7936,
+            "vcpus": 2
+          },
+          "ssh_dest": "my-api@heaven.dev",
+          "state": "running",
+          "url": "https://my-api.heaven.dev"
+        },
+        {
+          "access": "owner",
+          "created_at": "2026-11-16T11:00:00Z",
+          "health": {
+            "ssh": "answering"
+          },
+          "id": "3f1c9e2a-7b4d-4c8e-9a6f-2d5b8e1c7a90",
+          "image": "2026.10.31-1",
+          "name": "my-site",
+          "pool": "web",
+          "pool_id": "pool-72af6cc84286403e",
+          "sharing": {
+            "links": 0,
+            "people": 0,
+            "public": false,
+            "website_access": "private"
+          },
+          "size": {
+            "disk_bytes": 100000595968,
+            "memory_mib": 7936,
+            "vcpus": 2
+          },
+          "ssh_dest": "my-site@heaven.dev",
+          "state": "running",
+          "url": "https://my-site.heaven.dev"
+        }
+      ],
+      "total": 2
+    },
+    "version": 1
+  },
+  "exec/run": {
+    "data": {
+      "exit_code": 0,
+      "output": "TGludXggbXktc2l0ZSA2LjguMC00OS1nZW5lcmljICM0OS1VYnVudHUgU01QIFBSRUVNUFRfRFlOQU1JQyB4ODZfNjQgR05VL0xpbnV4Cg=="
+    },
+    "version": 1
+  },
+  "operations/read": {
+    "data": {
+      "operation": {
+        "completed_at": "2026-11-16T12:00:00Z",
+        "computer_id": "3f1c9e2a-7b4d-4c8e-9a6f-2d5b8e1c7a90",
+        "created_at": "2026-11-16T12:00:00Z",
+        "id": "1c6f3a9e-8d2b-4e75-a041-6b9c2e7d3f18",
+        "kind": "create",
+        "revision": 1,
+        "state": "complete"
+      }
+    },
+    "version": 1
+  }
+}

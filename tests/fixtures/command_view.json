@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "data": {
+    "commands": [
+      {
+        "name": "pool view",
+        "fields": [],
+        "retry": "read",
+        "route": {
+          "method": "GET",
+          "path": "/v1/pool/"
+        },
+        "flags": [],
+        "aliases": [
+          "pool ls",
+          "pool list",
+          "pool show"
+        ]
+      },
+      {
+        "name": "pool rename",
+        "fields": [],
+        "retry": "reconcile",
+        "route": {
+          "method": "POST",
+          "path": "/v1/pool/modify",
+          "action": "rename"
+        },
+        "flags": []
+      },
+      {
+        "name": "restart",
+        "fields": [],
+        "retry": "request-id",
+        "route": {
+          "method": "POST",
+          "path": "/v1/computer/modify",
+          "action": "restart"
+        },
+        "flags": [
+          {
+            "name": "request-id",
+            "api": "request_id",
+            "type": "string",
+            "optional": true
+          }
+        ]
+      },
+      {
+        "name": "create",
+        "fields": [],
+        "retry": "request-id",
+        "route": {
+          "method": "POST",
+          "path": "/v1/computer/create"
+        },
+        "flags": [
+          {
+            "name": "request-id",
+            "api": "request_id",
+            "type": "string",
+            "optional": true
+          }
+        ]
+      },
+      {
+        "name": "delete",
+        "fields": [],
+        "retry": "request-id",
+        "route": {
+          "method": "POST",
+          "path": "/v1/computer/delete"
+        },
+        "flags": [
+          {
+            "name": "request-id",
+            "api": "request_id",
+            "type": "string",
+            "optional": true
+          }
+        ]
+      },
+      {
+        "name": "exec",
+        "fields": [],
+        "retry": "",
+        "route": {
+          "method": "POST",
+          "path": "/v1/computer/exec"
+        },
+        "flags": []
+      },
+      {
+        "name": "operation view",
+        "fields": [],
+        "retry": "read",
+        "route": {
+          "method": "GET",
+          "path": "/v1/operation/"
+        },
+        "flags": []
+      },
+      {
+        "name": "help",
+        "fields": [],
+        "retry": "read",
+        "flags": []
+      }
+    ]
+  }
+}

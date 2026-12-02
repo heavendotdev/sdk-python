@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "heaven-sdk"
+dynamic = ["version"]
+description = "A client for Heaven's HTTPS command API"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.9"
+dependencies = []
+
+[project.urls]
+Documentation = "https://heaven.dev/docs/http-api"
+
+[tool.setuptools.dynamic]
+version = { attr = "heaven._version.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+heaven = ["py.typed"]
