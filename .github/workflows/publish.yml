@@ -1,0 +1,49 @@
+# Publishes this SDK when main holds a version PyPI lacks, then
+# tags it vVERSION. Main is a copy of the SDK as heaven.dev runs it, which
+# Heaven pushes once production runs it; its tests passed before it merged.
+# Its source and this file are kept in Heaven's own repository: a change
+# made here is replaced by the next copy.
+name: publish
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write # the tag
+  id-token: write # PyPI's trusted publishing
+concurrency:
+  group: publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - id: version
+        run: |
+          version=$(python3 -c 'import re; print(re.search(r"__version__ = \"([^\"]+)\"", open("src/heaven/_version.py").read())[1])')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if curl -sfo /dev/null "https://pypi.org/pypi/heaven-sdk/$version/json"; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.version.outputs.published != 'true'
+        run: |
+          python3 -m pip install build==1.6.1
+          python3 -m build
+      - if: steps.version.outputs.published != 'true'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          # The project's upload token when the repository has one, else
+          # PyPI's trusted publishing.
+          password: ${{ secrets.PYPI_API_TOKEN }}
+      - name: Tag
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ -z "$(git ls-remote --tags origin "refs/tags/v$VERSION")" ]; then
+            git tag "v$VERSION"
+            git push origin "v$VERSION"
+          fi
