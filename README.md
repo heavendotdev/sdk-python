@@ -1,5 +1,11 @@
 # Heaven's Python SDK
 
+[Heaven](https://heaven.dev) gives every agent a computer: a persistent Linux
+Computer with root access, in pools that share CPU, memory and storage. Start
+with [getting started](https://heaven.dev/docs/getting-started) and the
+[SDK guide](https://heaven.dev/docs/sdks#python); [pricing](https://heaven.dev/pricing)
+has the prices.
+
 A client for Heaven's HTTPS command API ([HTTP API guide](https://heaven.dev/docs/http-api)).
 It uses only Python's standard library and runs on Python 3.9 and later.
 
