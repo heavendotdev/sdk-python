@@ -286,8 +286,11 @@ class TestFiles(Case):
     def test_a_pipe_cut_short_leaves_the_file_unchanged_and_is_never_sent_again(self) -> None:
         self.lobby.files["/srv/old"] = b"old"
         self.lobby.script = ["cut_upload"]
+        # Far more than a machine buffers between the client and the server
+        # (a loopback connection takes a few MiB, more on a busy machine), so
+        # the cut always comes before the end. Made as it is read: 75 MiB.
         with self.assertRaises(UnavailableError) as caught:
-            self.client.files.upload("my-site", "/srv/old", self.pipe(*[BINARY] * 40))
+            self.client.files.upload("my-site", "/srv/old", self.pipe(*[BINARY] * 1024))
         self.assertNotIsInstance(caught.exception, UnknownOutcomeError)
         self.assertRegex(caught.exception.message, r"cut short after \d+ bytes, so the file is unchanged")
         self.assertEqual(self.lobby.files["/srv/old"], b"old")

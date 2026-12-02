@@ -13,7 +13,9 @@ requires-python = ">=3.9"
 dependencies = []
 
 [project.urls]
-Documentation = "https://heaven.dev/docs/http-api"
+Homepage = "https://heaven.dev"
+Documentation = "https://heaven.dev/docs/sdks#python"
+Source = "https://github.com/heavendotdev/sdk-python"
 
 [tool.setuptools.dynamic]
 version = { attr = "heaven._version.__version__" }
