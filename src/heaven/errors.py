@@ -38,7 +38,8 @@ class HeavenError(Exception):
             ``payment_required``).
         action: the command the message suggests, as :class:`ErrorAction`.
         retry_after: seconds to wait before retrying (``rate_limited``,
-            ``busy``).
+            ``busy``, and ``over_capacity`` for a server with no room,
+            which the SDK never sends again itself).
         heaven_request_id: the ``Heaven-Request-Id`` header, to quote to
             support. It is a request ID to retry with only when the command
             takes one.

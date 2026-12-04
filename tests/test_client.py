@@ -33,6 +33,7 @@ from heaven import (  # noqa: E402
     NotFoundError,
     Operation,
     OperationGroup,
+    OverCapacityError,
     PaymentRequiredError,
     RateLimitedError,
     UnavailableError,
@@ -291,6 +292,21 @@ class TestRefusals(Case):
                 self.client(fake).computers.list()
         self.assertEqual(cm.exception.retry_after, 120)
         self.assertEqual(self.slept, [])
+
+    def test_a_purchase_refused_for_no_room_is_never_sent_again(self) -> None:
+        # Its retry_after paces the caller. Sending it again is theirs to
+        # decide, with a request ID or without.
+        full = refusal(409, kind="over_capacity", message="No room right now.", retry_after=30)
+        for request_id in (None, "buy-1"):
+            with self.subTest(request_id=request_id):
+                with FakeHeaven(script=[full, ok({})]) as fake:
+                    with self.assertRaises(OverCapacityError) as cm:
+                        self.client(fake).request(
+                            "POST", "/v1/organization/capacity/create", body={"plan": 4}, request_id=request_id
+                        )
+                self.assertEqual(len(fake.seen), 1)
+                self.assertEqual(cm.exception.retry_after, 30)
+                self.assertEqual(self.slept, [])
 
     def test_a_kind_this_sdk_does_not_know_is_a_heaven_error(self) -> None:
         with FakeHeaven(script=[refusal(409, kind="brand_new", message="New.")]) as fake:
