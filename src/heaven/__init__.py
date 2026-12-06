@@ -10,7 +10,6 @@
 from ._version import __version__
 from .client import Computers, Heaven, Operations, Response
 from .errors import (
-    AccessListFullError,
     BusyError,
     ConflictError,
     DeniedError,
@@ -70,7 +69,6 @@ __all__ = [
     "NotFoundError",
     "ConflictError",
     "OverCapacityError",
-    "AccessListFullError",
     "BusyError",
     "RateLimitedError",
     "UnavailableError",

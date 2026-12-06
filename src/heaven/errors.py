@@ -125,12 +125,6 @@ class OverCapacityError(HeavenError):
     kind = "over_capacity"
 
 
-class AccessListFullError(HeavenError):
-    """``access_list_full`` (409): a host's access list has no room."""
-
-    kind = "access_list_full"
-
-
 class BusyError(HeavenError):
     """``busy`` (429): not accepted, nothing changed; retry shortly."""
 
@@ -173,7 +167,6 @@ KINDS: Dict[str, Type[HeavenError]] = {
         NotFoundError,
         ConflictError,
         OverCapacityError,
-        AccessListFullError,
         BusyError,
         RateLimitedError,
         UnavailableError,

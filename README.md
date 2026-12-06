@@ -146,7 +146,7 @@ not the whole transfer.
 A refusal raises one subclass of `HeavenError` for each `kind`:
 `InvalidError`, `UnauthenticatedError`, `DeniedError`,
 `PaymentRequiredError`, `NotFoundError`, `ConflictError`,
-`OverCapacityError`, `AccessListFullError`, `BusyError`,
+`OverCapacityError`, `BusyError`,
 `RateLimitedError`, `UnavailableError` and `UnknownOutcomeError`. Each keeps
 every field the lobby sent: `message`, `status`, `request_id`,
 `operation_id`, `url` (the payment page), `action` (`command` and `line`,
