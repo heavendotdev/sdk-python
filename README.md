@@ -30,7 +30,7 @@ with api.create(seconds=60) as box:
 
 Use `await api.create_async()`, `async with` and `await box.exec_async("pwd")` in an event loop. For detached work save the ticket from `api.create(wait=False)` and call `api.ticket(ticket).wait()` later. Catch `SandboxTimeout` to recover its `handle`.
 
-Check the current project and allowed actions with `api.project()`. For a suspended sandbox, `box.storage()` shows expiration and charges. Review the maximum charge from `box.quote(3600)` before applying its quote ID with `box.extend(quote_id)`.
+Check the current project and allowed actions with `api.project()`. For a suspended sandbox, `box.storage()` returns the storage record. Paused and stopped sandboxes have free storage with no expiration. We’ll email you at least 30 days before introducing storage charges or retention limits.
 
 ### Resume an interrupted wait
 
