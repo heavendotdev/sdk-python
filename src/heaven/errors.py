@@ -187,7 +187,9 @@ def error_from_body(
     kind = str(error.get("kind") or "unknown")
     action = error.get("action")
     retry_after = error.get("retry_after")
-    cls = KINDS.get(kind, HeavenError)
+    project_errors = {"unauthorized": UnauthenticatedError, "forbidden": DeniedError,
+                      "insufficient_credit": PaymentRequiredError}
+    cls = KINDS.get(kind) or project_errors.get(kind, HeavenError)
     return cls(
         str(error.get("message") or kind),
         kind=kind,

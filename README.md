@@ -11,7 +11,52 @@ It uses only Python's standard library and runs on Python 3.9 and later.
 
 Install it with `pip install heaven-sdk`.
 
-## Use
+## Project sandboxes
+
+Set a spending cap and fund your project in the dashboard. Create a project
+key with `create`, `status`, `exec`, `result` and `destroy` for this example.
+Set `HEAVEN_DOMAIN` to the **API host** in your project's **Settings**
+(hostname only) and `HEAVEN_API_KEY` to the project key. The example creates
+a temporary sandbox, runs a command and destroys the sandbox when the block exits.
+
+```python
+from heaven import Heaven
+
+api = Heaven().sandboxes
+with api.create(seconds=60) as box:
+    job = box.exec("printf hello", wait=False)
+    print(box.result(job.job).wait().text)
+```
+
+Use `await api.create_async()`, `async with` and `await box.exec_async("pwd")` in an event loop. For detached work save the ticket from `api.create(wait=False)` and call `api.ticket(ticket).wait()` later. Catch `SandboxTimeout` to recover its `handle`.
+
+Check the current project and allowed actions with `api.project()`. For a suspended sandbox, `box.storage()` shows expiration and charges. Review the maximum charge from `box.quote(3600)` before applying its quote ID with `box.extend(quote_id)`.
+
+### Resume an interrupted wait
+
+When a status read fails after acceptance, `HeavenError.operation_id` holds the
+lifecycle ticket or command job ID. Reconnect with `api.ticket(ticket).wait()`
+for a lifecycle change or `box.result(job).wait()` for a job.
+After reconnecting to a start ticket, check that `box.phase` is
+`running`. A cancelled start also ends the wait.
+
+If you lost the first response before getting a ticket or job ID, retry
+only with the original request ID and identical fields. A new ID can
+start new work.
+
+A timeout only stops the local wait. If creation times out before the
+cleanup block starts, reconnect by ticket. You can cancel queued work
+with the `cancel` scope or destroy the sandbox if it started. Once
+entered, the block destroys its sandbox on exit even if a command times
+out. To keep work across disconnects, create the sandbox outside that
+block and save its stable ID and ticket.
+
+List entries expose the RFC 3339 creation time in `box.created_at`, or
+`None` when absent. File transfers support up to 1 MiB. Read logs from
+the next byte offset while pending. Web previews are private by default.
+Only share an expiring link or make a preview public when intended.
+
+## Computers
 
 ```python
 from heaven import Heaven

@@ -108,14 +108,15 @@ class Heaven:
     """A client for one Heaven deployment.
 
     Args:
-        api_key: the bearer credential: an API key (``heaven1...``), a CLI
+        api_key: the bearer credential: a project key, an API key, a CLI
             sign-in's key or a signed ``heaven0`` token. Defaults to
             ``HEAVEN_API_KEY``.
         domain: the deployment, as the ``heaven`` program's
             ``HEAVEN_DOMAIN``: ``heaven.dev`` by default.
         base_url: the origin to send to, overriding ``domain``. ``http://``
             is accepted only for a loopback address (tests).
-        timeout: seconds to wait for each answer.
+        timeout: seconds to wait for each answer. Defaults to 90 seconds for
+            sandbox files and 60 seconds for other requests.
         max_retries: how many more times a request may be sent (see the
             module's notes on which ones). 0 sends each request once.
         max_retry_wait: the longest ``retry_after`` to wait out; a longer
@@ -128,7 +129,7 @@ class Heaven:
         *,
         domain: Optional[str] = None,
         base_url: Optional[str] = None,
-        timeout: float = 60.0,
+        timeout: Optional[float] = None,
         max_retries: int = 2,
         max_retry_wait: float = 30.0,
     ) -> None:
@@ -138,7 +139,8 @@ class Heaven:
         if base_url is None:
             base_url = "https://" + (domain or os.environ.get("HEAVEN_DOMAIN") or DEFAULT_DOMAIN)
         self.base_url = _checked_origin(base_url)
-        self.timeout = timeout
+        self.timeout = 60.0 if timeout is None else timeout
+        self._file_timeout = 90.0 if timeout is None else timeout
         self.max_retries = max_retries
         self.max_retry_wait = max_retry_wait
         self._api_key = key
@@ -148,6 +150,9 @@ class Heaven:
         self.operations = Operations(self)
         from .files import Files  # it reads this module's wire helpers
 
+        from .sandboxes import Sandboxes
+
+        self.sandboxes = Sandboxes(self)
         self.files = Files(self)
 
     def __repr__(self) -> str:
@@ -320,6 +325,8 @@ class Heaven:
             raise ValueError(f"retry is {IDEMPOTENT!r} or {ONCE!r}, not {retry!r}.")
         if retry == IDEMPOTENT and change and request_id is None:
             raise ValueError("Only a change sent with a request_id may be repeated after a lost answer.")
+        if path == "/v1/sandbox/file" and timeout is None:
+            timeout = self._file_timeout
         url = self.base_url + _checked_path(path)
         if query:
             url += "?" + _encode_query(query)
@@ -408,7 +415,16 @@ class Heaven:
         try:
             if (resp_headers.get("Content-Encoding") or "").lower() == "gzip":
                 raw = gzip.decompress(raw)
-            envelope = json.loads(raw) if raw else None
+            path = urllib.parse.urlsplit(url).path
+            if path == "/v1/sandbox/file" and method == "GET" and status == 200:
+                envelope = {"version": 1, "data": raw}
+            else:
+                envelope = json.loads(raw) if raw else None
+                if (path.startswith("/v1/sandbox/") or path == "/v1/project/") and isinstance(envelope, dict):
+                    if status in (200, 202):
+                        envelope = {"version": 1, "data": envelope}
+                    elif isinstance(envelope.get("error"), str):
+                        envelope = {"error": {"kind": envelope.get("code"), "message": envelope["error"]}}
         except (ValueError, OSError, EOFError):
             envelope = None
         if isinstance(envelope, dict) and isinstance(envelope.get("error"), dict):

@@ -25,6 +25,7 @@ from .errors import (
     UnknownOutcomeError,
 )
 from .files import DownloadCutError, Files, UploadResult
+from .sandboxes import Sandbox, Sandboxes, SandboxJob, SandboxTimeout
 from .stream import STREAM_TIMEOUT, ExecStream, ExecStreamError, OutputChunk
 from .models import (
     Accepted,
@@ -41,6 +42,10 @@ from .models import (
 __all__ = [
     "__version__",
     "Heaven",
+    "Sandbox",
+    "Sandboxes",
+    "SandboxJob",
+    "SandboxTimeout",
     "Computers",
     "Operations",
     "Files",
