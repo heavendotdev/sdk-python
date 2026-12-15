@@ -81,6 +81,7 @@ class FakeHeaven:
 
             do_GET = _serve
             do_POST = _serve
+            do_DELETE = _serve
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)

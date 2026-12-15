@@ -3,16 +3,33 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
 import time
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, TypeVar, Union
 
 from .errors import HeavenError
 
 if TYPE_CHECKING:
     from .client import Heaven
 
-_PATH = "/v1/sandbox/"
+_SANDBOXES = "/v1/sandboxes"
+_TICKETS = "/v1/sandbox-tickets/"
+_SEGMENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _T = TypeVar("_T", "Sandbox", "SandboxJob")
+
+# What a finished wait must show: phase, outcome and persistence (None is any).
+_Expected = Tuple[str, Optional[str], Optional[str]]
+_RUNNING: _Expected = ("running", None, None)
+_STOPPED: _Expected = ("closed", "suspended", "files")
+_SUSPENDED: _Expected = ("closed", "suspended", "memory")
+_DESTROYED: _Expected = ("closed", "destroyed", None)
+
+
+def _segment(value: str, what: str) -> str:
+    """One path segment. IDs, names, tickets and jobs are 1 to 64 ASCII letters, digits, `-` or `_`."""
+    if not isinstance(value, str) or not _SEGMENT.fullmatch(value):
+        raise ValueError(f"{what} {value!r} is not 1 to 64 ASCII letters, digits, '-' or '_'.")
+    return value
 
 
 class SandboxTimeout(TimeoutError):
@@ -22,6 +39,15 @@ class SandboxTimeout(TimeoutError):
         self.handle = handle
         key = handle.job if isinstance(handle, SandboxJob) else handle.ticket
         super().__init__(f"Still waiting for {key}. The server operation was left alone.")
+
+
+class SandboxFailed(HeavenError):
+    """A wait ended without the requested result. `handle` is the final snapshot."""
+
+    def __init__(self, handle: Union[Sandbox, SandboxJob], message: str):
+        key = handle.job if isinstance(handle, SandboxJob) else handle.ticket
+        super().__init__(message, kind="sandbox_failed", operation_id=key)
+        self.handle = handle
 
 
 def _wait(self: _T, timeout: float = 60) -> _T:
@@ -64,47 +90,64 @@ class Sandboxes:
     def __init__(self, client: Heaven):
         self._client = client
 
-    def _post(self, route: str, request_id: Optional[str], **fields: Any) -> Dict[str, Any]:
+    def _post(self, path: str, request_id: Optional[str], **fields: Any) -> Dict[str, Any]:
         body = {k: v for k, v in fields.items() if v is not None}
-        return self._client.request("POST", _PATH + route, body=body,
+        return self._client.request("POST", path, body=body,
                                     request_id=request_id or self._client.new_request_id()).data
 
-    def _get(self, route: str, timeout: Optional[float] = None, **query: Any) -> Any:
+    def _get(self, endpoint: str, timeout: Optional[float] = None, operation: Optional[str] = None,
+             **query: Any) -> Any:
         try:
-            return self._client.request("GET", _PATH + route, query=query, timeout=timeout).data
+            return self._client.request("GET", endpoint, query=query, timeout=timeout).data
         except HeavenError as error:
             # The GET may fail even though the earlier change was accepted.
             if error.operation_id is None:
-                error.operation_id = query.get("ticket") or query.get("job")
+                error.operation_id = operation
             raise
 
+    def snapshots(self) -> List[Dict[str, Any]]:
+        """List named disk saves and their expiration times in Unix nanoseconds."""
+        return self._get("/v1/snapshots")["snapshots"]
+
+    def delete_snapshot(self, name: str, *, request_id: Optional[str] = None) -> Dict[str, Any]:
+        """Delete a snapshot. Its name stays reserved."""
+        path = "/v1/snapshots/" + _segment(name, "Snapshot")
+        response = self._client.request("DELETE", path, request_id=request_id or self._client.new_request_id())
+        return response.data["snapshots"][0]
+
     def create(self, name: Optional[str] = None, *, size: Optional[str] = None,
+               nested: Optional[bool] = None, template: Optional[str] = None,
+               template_digest: Optional[str] = None, outbound: Optional[str] = None, snapshot: Optional[str] = None,
                seconds: Optional[int] = None, wait: bool = True, timeout: float = 60,
                request_id: Optional[str] = None) -> Sandbox:
         """Create and wait for running. Use `wait=False` to return immediately after acceptance."""
-        data = self._post("create", request_id, name=name, size=size, seconds=seconds)
-        box = Sandbox(self, data, "running")
+        data = self._post(_SANDBOXES, request_id, name=name, size=size, seconds=seconds,
+                          outbound=outbound, snapshot=snapshot, nested=nested, template=template, template_digest=template_digest)
+        box = Sandbox(self, data, _RUNNING)
         return box.wait(timeout) if wait else box
 
     async def create_async(self, name: Optional[str] = None, *, size: Optional[str] = None,
+                           nested: Optional[bool] = None, template: Optional[str] = None,
+                           template_digest: Optional[str] = None, outbound: Optional[str] = None, snapshot: Optional[str] = None,
                            seconds: Optional[int] = None, wait: bool = True, timeout: float = 60,
                            request_id: Optional[str] = None) -> Sandbox:
         """Await creation without blocking the event loop."""
         box = await asyncio.to_thread(self.create, name, size=size, seconds=seconds,
+                                      outbound=outbound, snapshot=snapshot, nested=nested, template=template, template_digest=template_digest,
                                       wait=False, request_id=request_id)
         return await box.wait_async(timeout) if wait else box
 
     def connect(self, sandbox: str) -> Sandbox:
         """Read a snapshot by name or stable ID."""
-        return Sandbox(self, self._get("", sandbox=sandbox))
+        return Sandbox(self, self._get(f"{_SANDBOXES}/{_segment(sandbox, 'Sandbox')}"))
 
     def ticket(self, ticket: str) -> Sandbox:
         """Reconnect to a lifecycle operation by its ticket."""
-        return Sandbox(self, self._get("", ticket=ticket))
+        return Sandbox(self, self._get(_TICKETS + _segment(ticket, "Ticket"), operation=ticket))
 
     def list(self) -> List[Sandbox]:
         """Read every sandbox in this project."""
-        return [Sandbox(self, item) for item in self._get("")["sandboxes"]]
+        return [Sandbox(self, item) for item in self._get(_SANDBOXES)["sandboxes"]]
 
     def project(self) -> Dict[str, Any]:
         """Read the project, role and permitted actions selected by this key."""
@@ -112,16 +155,17 @@ class Sandboxes:
 
     def wallet(self) -> Dict[str, int]:
         """Read project balances in microdollars."""
-        return self._get("wallet")
+        return self._get("/v1/project/wallet")
 
 
 class Sandbox:
-    """A status snapshot. Use as a context manager to destroy this sandbox on exit.
+    """A status snapshot. Use as a context manager to delete this sandbox on exit.
 
     List entries expose an RFC 3339 creation time in `created_at`, or `None` if absent.
+    `persistence` is `files` or `memory` for a saved sandbox, or `None`.
     """
 
-    def __init__(self, api: Sandboxes, status: Dict[str, Any], expected: Optional[str] = None):
+    def __init__(self, api: Sandboxes, status: Dict[str, Any], expected: Optional[_Expected] = None):
         self._api = api
         self._expected = expected
         self.status = status
@@ -129,7 +173,11 @@ class Sandbox:
         self.created_at: Optional[str] = status.get("created_at")
         self.ticket: str = status.get("ticket", "")
         self.phase: str = status["phase"]
+        self.persistence: Optional[str] = status.get("persistence")
         self.pending: bool = status.get("pending", False)
+
+    def _path(self, *rest: str) -> str:
+        return "/".join((_SANDBOXES, _segment(self.id, "Sandbox")) + rest)
 
     def wait(self, timeout: float = 60) -> Sandbox:
         """Poll this ticket without cancelling on timeout. The timeout is in seconds."""
@@ -140,59 +188,93 @@ class Sandbox:
         return await _wait_async(self, timeout)
 
     def _poll(self, remaining: float) -> Sandbox:
-        data = self._api._get("", remaining, ticket=self.ticket)
+        data = self._api._get(_TICKETS + _segment(self.ticket, "Ticket"), remaining, operation=self.ticket)
         return Sandbox(self._api, data, self._expected)
 
     def _check(self) -> None:
         if self._expected is None:
             return
-        if self.phase == ("running" if self._expected == "running" else "closed"):
-            if self.phase == "running" or self.status.get("outcome") == self._expected:
+        phase, outcome, persistence = self._expected
+        want = outcome or phase
+        if persistence:
+            want += f" with {persistence} persistence"
+        if self.phase == phase and outcome in (None, self.status.get("outcome")):
+            if persistence in (None, self.persistence):
                 return
-        reason = self.status.get("reason") or self.status.get("outcome") or self.phase
-        raise HeavenError(f"Sandbox {self.id} did not reach {self._expected}: {reason}",
-                          kind="sandbox_failed", operation_id=self.ticket)
+            reason = f"saved with {self.persistence or 'no'} persistence"
+        else:
+            reason = self.status.get("reason") or self.status.get("outcome") or self.phase
+        raise SandboxFailed(self, f"Sandbox {self.id} did not reach {want} (ticket {self.ticket}): {reason}")
+
+    def _change(self, action: str, expected: _Expected, wait: bool, timeout: float,
+                request_id: Optional[str], **fields: Any) -> Sandbox:
+        box = Sandbox(self._api, self._api._post(self._path(action), request_id, **fields), expected)
+        return box.wait(timeout) if wait else box
 
     def cancel(self, *, request_id: Optional[str] = None) -> Sandbox:
-        """Explicitly request cancellation of this ticket."""
-        return Sandbox(self._api, self._api._post("modify", request_id, action="cancel", ticket=self.ticket))
+        """Cancel this ticket while it is still queued."""
+        path = _TICKETS + _segment(self.ticket, "Ticket") + "/cancel"
+        return Sandbox(self._api, self._api._post(path, request_id))
+
+    def stop(self, *, wait: bool = True, timeout: float = 60, request_id: Optional[str] = None) -> Sandbox:
+        """Stop the sandbox and keep its files. The wait fails unless they were saved."""
+        return self._change("stop", _STOPPED, wait, timeout, request_id)
+
+    def snapshot(self, name: str, *, request_id: Optional[str] = None) -> Dict[str, Any]:
+        """Name the verified disk save, including any credentials stored on disk."""
+        return self._api._post(self._path("snapshots"), request_id, snapshot=name,
+                               source_ticket=self.ticket or None)["snapshots"][0]
+
+    def fork(self, *, name: Optional[str] = None, seconds: Optional[int] = None,
+             wait: bool = True, timeout: float = 60, request_id: Optional[str] = None) -> Sandbox:
+        """Start an independent copy of this stopped disk, including saved credentials."""
+        return self._change("fork", _RUNNING, wait, timeout, request_id,
+                            name=name, seconds=seconds, source_ticket=self.ticket or None)
+
+    def start(self, *, size: Optional[str] = None, seconds: Optional[int] = None,
+              wait: bool = True, timeout: float = 60, request_id: Optional[str] = None) -> Sandbox:
+        """Start a stopped sandbox with the original size and an optional runtime."""
+        return self._change("start", _RUNNING, wait, timeout, request_id, size=size, seconds=seconds)
 
     def suspend(self, *, wait: bool = True, timeout: float = 60, request_id: Optional[str] = None) -> Sandbox:
-        """Suspend the sandbox and keep its checkpoint."""
-        box = Sandbox(self._api, self._api._post("modify", request_id, sandbox=self.id, action="suspend"), "suspended")
-        return box.wait(timeout) if wait else box
+        """Suspend the sandbox with its memory. The wait fails unless memory was saved."""
+        return self._change("suspend", _SUSPENDED, wait, timeout, request_id)
 
     def resume(self, *, size: Optional[str] = None, seconds: Optional[int] = None,
                wait: bool = True, timeout: float = 60, request_id: Optional[str] = None) -> Sandbox:
-        """Resume the sandbox with an optional new size and runtime."""
-        data = self._api._post("modify", request_id, sandbox=self.id, action="resume", size=size, seconds=seconds)
-        box = Sandbox(self._api, data, "running")
+        """Resume a suspended sandbox with the original size and an optional runtime."""
+        return self._change("resume", _RUNNING, wait, timeout, request_id, size=size, seconds=seconds)
+
+    def delete(self, *, wait: bool = True, timeout: float = 60, request_id: Optional[str] = None) -> Sandbox:
+        """Permanently delete the sandbox."""
+        client = self._api._client
+        data = client.request("DELETE", self._path(), request_id=request_id or client.new_request_id()).data
+        box = Sandbox(self._api, data, _DESTROYED)
         return box.wait(timeout) if wait else box
 
     def destroy(self, *, wait: bool = True, timeout: float = 60, request_id: Optional[str] = None) -> Sandbox:
-        """Permanently delete the sandbox."""
-        box = Sandbox(self._api, self._api._post("delete", request_id, sandbox=self.id), "destroyed")
-        return box.wait(timeout) if wait else box
+        """The same as `delete`."""
+        return self.delete(wait=wait, timeout=timeout, request_id=request_id)
 
     def __enter__(self) -> Sandbox:
         return self
 
     def __exit__(self, *exc: Any) -> None:
-        self.destroy()
+        self.delete()
 
     async def __aenter__(self) -> Sandbox:
         return self
 
     async def __aexit__(self, *exc: Any) -> None:
-        await asyncio.to_thread(self.destroy)
+        await asyncio.to_thread(self.delete)
 
     def exec(self, command: str, *, wait: bool = True, timeout: float = 60,
              request_id: Optional[str] = None) -> SandboxJob:
         """Run a command. Use `wait=False` to take the job ID and reconnect later."""
-        request_id = request_id or self._api._client.new_request_id()
-        data = self._api._post("exec", request_id, sandbox=self.id, command=command, job=request_id)
-        job = SandboxJob(self, data)
-        return job.wait(timeout) if wait else job
+        job = _segment(request_id or self._api._client.new_request_id(), "Job")
+        data = self._api._post(self._path("exec"), job, command=command, job=job)
+        result = SandboxJob(self, data)
+        return result.wait(timeout) if wait else result
 
     async def exec_async(self, command: str, *, wait: bool = True, timeout: float = 60,
                          request_id: Optional[str] = None) -> SandboxJob:
@@ -202,52 +284,65 @@ class Sandbox:
 
     def result(self, job: str) -> SandboxJob:
         """Reconnect to a command by job ID without running it again."""
-        return SandboxJob(self, self._api._get("result", sandbox=self.id, job=job))
+        return SandboxJob(self, self._api._get(self._path("jobs", _segment(job, "Job")), operation=job))
 
     def logs(self, job: str, offset: int = 0) -> Dict[str, Any]:
         """Read one chunk of bytes in `output`. Continue at `next` while `pending`."""
-        chunk = self._api._get("logs", sandbox=self.id, job=job, offset=offset)
+        path = self._path("jobs", _segment(job, "Job"), "logs")
+        chunk = self._api._get(path, operation=job, offset=offset)
         chunk["output"] = base64.b64decode(chunk.get("output") or "", validate=True)
         return chunk
 
     def read_file(self, path: str) -> bytes:
         """Download the exact bytes at a guest path."""
-        return self._api._get("file", sandbox=self.id, path=path)
+        return self._api._get(self._path("files"), path=path)
 
     def write_file(self, path: str, data: bytes, *, request_id: Optional[str] = None) -> int:
         """Write bytes to a guest path. Return the byte count."""
         client = self._api._client
-        return client.request("POST", _PATH + "file", query={"sandbox": self.id, "path": path},
+        return client.request("POST", self._path("files"), query={"path": path},
                               content=data, request_id=request_id or client.new_request_id()).data["bytes"]
+
+    def transfer(self, step: Dict[str, Any], *, ticket: Optional[str] = None,
+                 data: Optional[bytes] = None) -> Dict[str, Any]:
+        """Send one transfer step. Keep the ticket from start. Chunks contain at most 512 KiB.
+        Commit with the completed file's SHA-256 digest. Download data is returned as bytes.
+        """
+        if data is not None and len(data) > 512 * 1024:
+            raise ValueError("Transfer chunk exceeds 512 KiB")
+        chunk = base64.b64encode(data).decode("ascii") if data is not None else None
+        result = self._api._post(self._path("transfer"), None, transfer=step, ticket=ticket, data=chunk)
+        if "data" in result:
+            result["data"] = base64.b64decode(result["data"], validate=True)
+        return result
 
     def storage(self, save: Optional[str] = None) -> Dict[str, Any]:
         """Inspect a saved sandbox's retention, expiry and storage charges."""
-        query = {"sandbox": self.id}
-        if save is not None:
-            query["save"] = save
-        return self._api._get("storage", **query)
+        query = {} if save is None else {"save": save}
+        return self._api._get(self._path("storage"), **query)
 
     def quote(self, seconds: int) -> Dict[str, Any]:
         """Quote a storage extension in seconds without applying it."""
-        return self._api._post("quote", None, sandbox=self.id, seconds=seconds)
+        return self._api._post(self._path("storage", "quote"), None, seconds=seconds)
 
     def extend(self, quote: str, *, request_id: Optional[str] = None) -> Dict[str, Any]:
         """Apply a reviewed storage quote by ID."""
-        return self._api._post("extend", request_id, sandbox=self.id, quote=quote)
+        return self._api._post(self._path("storage", "extend"), request_id, quote=quote)
 
     def preview(self, port: int, *, visibility: str = "private", expires_in: Optional[int] = None,
                 request_id: Optional[str] = None) -> Dict[str, Any]:
         """Publish a private preview. Choose `link` with a lifetime in seconds or `public` to share."""
-        return self._api._post("preview", request_id, sandbox=self.id, port=port,
+        return self._api._post(self._path("previews"), request_id, port=port,
                                visibility=visibility, expires_in=expires_in)
 
     def previews(self) -> List[Dict[str, Any]]:
         """List this sandbox's previews."""
-        return self._api._get("preview", sandbox=self.id)["previews"]
+        return self._api._get(self._path("previews"))["previews"]
 
     def withdraw(self, name: str, revision: int, *, request_id: Optional[str] = None) -> bool:
         """Withdraw a preview if its revision matches."""
-        return self._api._post("withdraw", request_id, sandbox=self.id, name=name, revision=revision)["withdrawn"]
+        return self._api._post(self._path("previews", "withdraw"), request_id,
+                               name=name, revision=revision)["withdrawn"]
 
 
 class SandboxJob:
@@ -274,9 +369,10 @@ class SandboxJob:
         return await _wait_async(self, timeout)
 
     def _poll(self, remaining: float) -> SandboxJob:
-        return SandboxJob(self.sandbox, self.sandbox._api._get(
-            "result", remaining, sandbox=self.sandbox.id, job=self.job))
+        box = self.sandbox
+        return SandboxJob(box, box._api._get(box._path("jobs", _segment(self.job, "Job")), remaining,
+                                             operation=self.job))
 
     def _check(self) -> None:
         if self.exit_code is None:
-            raise HeavenError(f"Job {self.job} ended without an exit code.", kind="sandbox_failed", operation_id=self.job)
+            raise SandboxFailed(self, f"Job {self.job} ended without an exit code.")

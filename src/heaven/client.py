@@ -325,7 +325,7 @@ class Heaven:
             raise ValueError(f"retry is {IDEMPOTENT!r} or {ONCE!r}, not {retry!r}.")
         if retry == IDEMPOTENT and change and request_id is None:
             raise ValueError("Only a change sent with a request_id may be repeated after a lost answer.")
-        if path == "/v1/sandbox/file" and timeout is None:
+        if _is_sandbox_files(path) and timeout is None:
             timeout = self._file_timeout
         url = self.base_url + _checked_path(path)
         if query:
@@ -416,11 +416,11 @@ class Heaven:
             if (resp_headers.get("Content-Encoding") or "").lower() == "gzip":
                 raw = gzip.decompress(raw)
             path = urllib.parse.urlsplit(url).path
-            if path == "/v1/sandbox/file" and method == "GET" and status == 200:
+            if _is_sandbox_files(path) and method == "GET" and status == 200:
                 envelope = {"version": 1, "data": raw}
             else:
                 envelope = json.loads(raw) if raw else None
-                if (path.startswith("/v1/sandbox/") or path == "/v1/project/") and isinstance(envelope, dict):
+                if _is_project_path(path) and isinstance(envelope, dict):
                     if status in (200, 202):
                         envelope = {"version": 1, "data": envelope}
                     elif isinstance(envelope.get("error"), str):
@@ -622,6 +622,18 @@ def _checked_path(path: str) -> str:
     ):
         raise ValueError(f"{path!r} is not a path on the origin, such as /v1/computer/.")
     return path
+
+
+def _is_sandbox_files(path: str) -> bool:
+    """``/v1/sandboxes/ID/files``, whose GET answers raw bytes."""
+    parts = path.split("/")
+    return len(parts) == 5 and parts[1:3] == ["v1", "sandboxes"] and parts[4] == "files"
+
+
+def _is_project_path(path: str) -> bool:
+    """The project API, which answers its data and errors without the command envelope."""
+    return (path in ("/v1/snapshots", "/v1/sandboxes", "/v1/project/", "/v1/project/wallet")
+            or path.startswith(("/v1/snapshots/", "/v1/sandboxes/", "/v1/sandbox-tickets/")))
 
 
 def _int_or_none(value: Optional[str]) -> Optional[int]:

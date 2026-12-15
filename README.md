@@ -17,7 +17,7 @@ Set a spending cap and fund your project in the dashboard. Create a project
 key with `create`, `status`, `exec`, `result` and `destroy` for this example.
 Set `HEAVEN_DOMAIN` to the **API host** in your project's **Settings**
 (hostname only) and `HEAVEN_API_KEY` to the project key. The example creates
-a temporary sandbox, runs a command and destroys the sandbox when the block exits.
+a temporary sandbox, runs a command and deletes the sandbox when the block exits.
 
 ```python
 from heaven import Heaven
@@ -30,7 +30,57 @@ with api.create(seconds=60) as box:
 
 Use `await api.create_async()`, `async with` and `await box.exec_async("pwd")` in an event loop. For detached work save the ticket from `api.create(wait=False)` and call `api.ticket(ticket).wait()` later. Catch `SandboxTimeout` to recover its `handle`.
 
-Check the current project and allowed actions with `api.project()`. For a suspended sandbox, `box.storage()` returns the storage record. Paused and stopped sandboxes have free storage with no expiration. We’ll email you at least 30 days before introducing storage charges or retention limits.
+Check the current project and allowed actions with `api.project()`. For a suspended sandbox, `box.storage()` returns the storage record. Storage is free for paused sandboxes, stopped sandboxes and named snapshots. None of them expire. We’ll email you at least 30 days before introducing storage charges or retention limits.
+
+### Fork a stopped sandbox
+
+Use `child = stopped.fork()` on the handle returned by stop. The new sandbox
+has its own disk, identity and bill. The parent stays stopped. The disk
+copy includes saved credentials. Grant `fork` and `create`, plus `status`
+to wait for the child.
+
+### Stop, suspend and delete
+
+`box.stop()` saves the sandbox's files and `box.start()` boots it again.
+This works on the default size. `box.suspend()` also saves its memory, and
+`box.resume()` continues where it left off. Suspend works on every
+non-nested size.
+
+```python
+box = api.create(size="small", seconds=600)
+box.suspend()
+box = box.resume(size="small", seconds=600)
+box.delete()
+```
+
+Start and resume keep the original size, nesting mode and template version.
+For a prepared template, take `size`, `nested`, the template ID and its digest
+from the same project offer in `hvn sandbox templates --json`.
+
+```python
+api.create(size=size, nested=nested, template=id, template_digest=digest)
+```
+
+`start()` and `resume()` take an optional `size` and `seconds`. A finished
+stop and a finished suspend both end in phase `closed` with outcome
+`suspended`, so the SDK also checks `persistence`. A stop must report
+`files` and a suspend must report `memory`. A missing or different value
+raises `SandboxFailed`, with the ticket in `operation_id` and the final
+snapshot in `handle`. The SDK never falls back to another kind of save and
+never sends a second change while it waits. `api.connect(id)` shows a saved
+sandbox in phase `suspended` with its `persistence`.
+
+`box.delete()` waits for outcome `destroyed`. `box.destroy()` does the same,
+and the `with` block calls it on exit.
+
+Each change takes `wait=False` to return the accepted snapshot at once,
+`timeout` in seconds, and `request_id` for its idempotency key. Call
+`.wait()` on that snapshot later. It polls the same ticket and makes the
+same checks.
+
+Sandbox names and IDs, tickets and job IDs are 1 to 64 ASCII letters,
+digits, `-` or `_`. The SDK refuses any other value before sending. A
+`request_id` passed to `exec` becomes the job ID, so it follows the same rule.
 
 ### Resume an interrupted wait
 
@@ -45,16 +95,25 @@ only with the original request ID and identical fields. A new ID can
 start new work.
 
 A timeout only stops the local wait. If creation times out before the
-cleanup block starts, reconnect by ticket. You can cancel queued work
-with the `cancel` scope or destroy the sandbox if it started. Once
-entered, the block destroys its sandbox on exit even if a command times
-out. To keep work across disconnects, create the sandbox outside that
-block and save its stable ID and ticket.
+cleanup block starts, reconnect by ticket. `api.ticket(ticket).cancel()`
+cancels a change that is still queued and needs the `cancel` scope. Delete
+the sandbox if it started. Once entered, the block deletes its sandbox on
+exit even if a command times out. To keep work across disconnects, create
+the sandbox outside that block and save its stable ID and ticket.
 
 List entries expose the RFC 3339 creation time in `box.created_at`, or
-`None` when absent. File transfers support up to 1 MiB. Read logs from
+`None` when absent. The single-call file methods support up to 1 MiB. Read logs from
 the next byte offset while pending. Web previews are private by default.
 Only share an expiring link or make a preview public when intended.
+
+Use `box.transfer` for [resumable transfers](https://runtime.heaven.dev/docs/files#resumable) under `/work`.
+Keep the ticket returned by `start`. Send up to 512 KiB of bytes per chunk
+and verify the whole file with a SHA-256 digest at `commit`.
+
+### Limit outbound access
+
+With SDK 0.4.0, use `outbound="off"` at creation to disable outbound access.
+The setting survives a restart or resume. See [outbound access](https://runtime.heaven.dev/docs/sandboxes#outbound).
 
 ## Computers
 
