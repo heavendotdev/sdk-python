@@ -338,3 +338,20 @@ dummy key. Its answers in `tests/fixtures` are copied from the lobby's own
 when they, or the routes the SDK sends to, differ from the lobby's
 (`tests/api_routes.json`, `internal/commandinput/request_id_commands.json`).
 When that happens, copy them again.
+
+## Follow sandbox output
+
+Start a detached command with the logs permission, then read combined output as bytes. To reconnect, pass the byte count already received to `stream`.
+
+```python
+for chunk in job.stream():
+    print(chunk)
+```
+
+Use `sandboxes.run_batch` to [run commands in temporary sandboxes](https://runtime.heaven.dev/docs/sdks#batch) with a concurrency limit and automatic cleanup.
+
+Use `wait_for_durable=True` with `snapshot` on a stopped sandbox to [reuse installed dependencies](https://runtime.heaven.dev/docs/sdks#prepare) after the backup is verified. Remove saved credentials first.
+
+To [pause after five quiet minutes](https://runtime.heaven.dev/docs/sandboxes#idle), pass `idle_seconds=300, on_idle="memory"` at creation. Use the files mode with nested VMs.
+
+Use `budget_micros` at creation to [cap lifetime sandbox compute](https://runtime.heaven.dev/docs/spending#sandbox-cap) in US microdollars. Each run must fit the remaining amount.

@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import math
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, TypeVar, Union
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, TypeVar, Union
 
 from .errors import HeavenError
 
@@ -50,11 +53,12 @@ class SandboxFailed(HeavenError):
         self.handle = handle
 
 
-def _wait(self: _T, timeout: float = 60) -> _T:
+def _wait(self: _T, timeout: float = 60, *,
+          waiting: Callable[[_T], bool] = lambda item: item.pending) -> _T:
     """Poll for completion for up to `timeout` seconds. Return a fresh snapshot."""
     current = self
     end = time.monotonic() + timeout
-    while current.pending:
+    while waiting(current):
         remaining = end - time.monotonic()
         if remaining <= 0:
             raise SandboxTimeout(current)
@@ -117,25 +121,95 @@ class Sandboxes:
 
     def create(self, name: Optional[str] = None, *, size: Optional[str] = None,
                nested: Optional[bool] = None, template: Optional[str] = None,
-               template_digest: Optional[str] = None, outbound: Optional[str] = None, snapshot: Optional[str] = None,
-               seconds: Optional[int] = None, wait: bool = True, timeout: float = 60,
+               template_digest: Optional[str] = None, idle_seconds: Optional[int] = None, on_idle: Optional[str] = None, outbound: Optional[str] = None, snapshot: Optional[str] = None,
+               budget_micros: Optional[int] = None, seconds: Optional[int] = None, wait: bool = True, timeout: float = 60,
                request_id: Optional[str] = None) -> Sandbox:
         """Create and wait for running. Use `wait=False` to return immediately after acceptance."""
-        data = self._post(_SANDBOXES, request_id, name=name, size=size, seconds=seconds,
-                          outbound=outbound, snapshot=snapshot, nested=nested, template=template, template_digest=template_digest)
+        data = self._post(_SANDBOXES, request_id, name=name, size=size, seconds=seconds, budget_micros=budget_micros,
+                          idle_seconds=idle_seconds, on_idle=on_idle, outbound=outbound, snapshot=snapshot, nested=nested, template=template, template_digest=template_digest)
         box = Sandbox(self, data, _RUNNING)
         return box.wait(timeout) if wait else box
 
     async def create_async(self, name: Optional[str] = None, *, size: Optional[str] = None,
                            nested: Optional[bool] = None, template: Optional[str] = None,
-                           template_digest: Optional[str] = None, outbound: Optional[str] = None, snapshot: Optional[str] = None,
-                           seconds: Optional[int] = None, wait: bool = True, timeout: float = 60,
+                           template_digest: Optional[str] = None, idle_seconds: Optional[int] = None, on_idle: Optional[str] = None, outbound: Optional[str] = None, snapshot: Optional[str] = None,
+                           budget_micros: Optional[int] = None, seconds: Optional[int] = None, wait: bool = True, timeout: float = 60,
                            request_id: Optional[str] = None) -> Sandbox:
         """Await creation without blocking the event loop."""
-        box = await asyncio.to_thread(self.create, name, size=size, seconds=seconds,
-                                      outbound=outbound, snapshot=snapshot, nested=nested, template=template, template_digest=template_digest,
+        box = await asyncio.to_thread(self.create, name, size=size, seconds=seconds, budget_micros=budget_micros,
+                                      idle_seconds=idle_seconds, on_idle=on_idle, outbound=outbound, snapshot=snapshot, nested=nested, template=template, template_digest=template_digest,
                                       wait=False, request_id=request_id)
         return await box.wait_async(timeout) if wait else box
+
+    def run_batch(self, commands: Sequence[str], *, max_concurrency: int, seconds: int,
+                  snapshot: Optional[str] = None, size: Optional[str] = None,
+                  template: Optional[str] = None, template_digest: Optional[str] = None,
+                  outbound: Optional[str] = None, timeout: float = 60) -> List[SandboxJob]:
+        """Run one command per temporary sandbox, returning completed jobs in input order.
+
+        Each worker finishes cleanup before creating another sandbox. Nonzero exits are
+        results. An API or cleanup failure stops new submissions and joins active workers.
+        The timeout applies separately to each start and command wait, in seconds.
+        """
+        if any(type(n) is not int or n <= 0 for n in (max_concurrency, seconds)):
+            raise ValueError("max_concurrency and seconds must be positive integers")
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("timeout must be positive and finite")
+        if isinstance(commands, (str, bytes)):
+            raise ValueError("pass a sequence of commands")
+        items = tuple(commands)
+        if any(not isinstance(c, str) or not c.strip() for c in items):
+            raise ValueError("commands must be non-empty strings")
+        if not items:
+            return []
+        pending = iter(enumerate(items))
+        lock = threading.Lock()
+        stopped = threading.Event()
+        results: Dict[int, SandboxJob] = {}
+
+        def worker() -> None:
+            while True:
+                with lock:
+                    item = next(pending, None) if not stopped.is_set() else None
+                if item is None:
+                    return
+                index, command = item
+                try:
+                    box = self.create(snapshot=snapshot, size=size, seconds=seconds, outbound=outbound,
+                                      template=template, template_digest=template_digest, wait=False)
+                    try:
+                        box = box.wait(timeout)
+                        job = box.exec(command, timeout=timeout)
+                    except BaseException:
+                        stopped.set()
+                        raise
+                    finally:
+                        self._cleanup_batch(box)
+                    with lock:
+                        results[index] = job
+                except BaseException:
+                    stopped.set()
+                    raise
+
+        width = min(max_concurrency, len(items))
+        with ThreadPoolExecutor(max_workers=width) as pool:
+            workers = [pool.submit(worker) for _ in range(width)]
+            for task in workers:
+                task.result()
+        return [results[i] for i in range(len(items))]
+
+    def _cleanup_batch(self, box: Sandbox) -> None:
+        if box.phase == "queued":
+            try:
+                box.cancel()
+                return
+            except HeavenError as error:
+                if error.status != 409:
+                    raise
+                # Dispatch won the race. Destroy only this accepted sandbox.
+                box = self.ticket(box.ticket)
+        if box.phase != "closed" or box.persistence:
+            box.delete()
 
     def connect(self, sandbox: str) -> Sandbox:
         """Read a snapshot by name or stable ID."""
@@ -220,10 +294,30 @@ class Sandbox:
         """Stop the sandbox and keep its files. The wait fails unless they were saved."""
         return self._change("stop", _STOPPED, wait, timeout, request_id)
 
-    def snapshot(self, name: str, *, request_id: Optional[str] = None) -> Dict[str, Any]:
-        """Name the verified disk save, including any credentials stored on disk."""
+    def wait_durable(self, timeout: float = 300) -> Sandbox:
+        """Wait for this save ticket to have a verified backup. The source stays stopped."""
+        if not self.ticket or not math.isfinite(timeout) or timeout < 0:
+            raise ValueError("a save ticket and finite non-negative timeout are required")
+
+        def waiting(box: Sandbox) -> bool:
+            if box.ticket != self.ticket or box.id != self.id:
+                raise SandboxFailed(box, "The save ticket changed while waiting for a backup")
+            if box.pending:
+                return True
+            checkpoint = box.status.get("checkpoint")
+            if (box.status.get("outcome") != "suspended" or box.persistence not in ("files", "memory")
+                    or checkpoint not in ("local", "durable")):
+                raise SandboxFailed(box, f"Cannot use checkpoint {checkpoint!r} for ticket {box.ticket}")
+            return checkpoint == "local"
+
+        return _wait(self, timeout, waiting=waiting)
+
+    def snapshot(self, name: str, *, request_id: Optional[str] = None,
+                 wait_for_durable: bool = False, timeout: float = 300) -> Dict[str, Any]:
+        """Name this disk save, including any saved credentials. Optionally wait for verification."""
+        source = self.wait_durable(timeout) if wait_for_durable else self
         return self._api._post(self._path("snapshots"), request_id, snapshot=name,
-                               source_ticket=self.ticket or None)["snapshots"][0]
+                               source_ticket=source.ticket or None)["snapshots"][0]
 
     def fork(self, *, name: Optional[str] = None, seconds: Optional[int] = None,
              wait: bool = True, timeout: float = 60, request_id: Optional[str] = None) -> Sandbox:
@@ -359,6 +453,37 @@ class SandboxJob:
     def text(self) -> str:
         """Combined output as UTF-8 with replacement for invalid bytes."""
         return self.output.decode("utf-8", errors="replace")
+
+    def _chunk(self, offset: int) -> Dict[str, Any]:
+        if not isinstance(offset, int) or offset < 0:
+            raise ValueError("Offset must be a nonnegative byte count.")
+        chunk = self.sandbox.logs(self.job, offset)
+        if (chunk.get("next") != offset + len(chunk["output"]) or
+                not isinstance(chunk.get("pending"), bool)):
+            raise SandboxFailed(self, "Invalid job output position.")
+        return chunk
+
+    def stream(self, offset: int = 0) -> Iterator[bytes]:
+        """Follow combined output from a byte offset. Closing the iterator leaves the job running."""
+        while True:
+            chunk = self._chunk(offset)
+            if chunk["output"]:
+                yield chunk["output"]
+            if not chunk["pending"]:
+                return
+            offset = chunk["next"]
+            time.sleep(0.25)
+
+    async def stream_async(self, offset: int = 0) -> AsyncIterator[bytes]:
+        """Follow output without blocking the event loop. Cancellation stops local reads."""
+        while True:
+            chunk = await asyncio.to_thread(self._chunk, offset)
+            if chunk["output"]:
+                yield chunk["output"]
+            if not chunk["pending"]:
+                return
+            offset = chunk["next"]
+            await asyncio.sleep(0.25)
 
     def wait(self, timeout: float = 60) -> SandboxJob:
         """Wait by job ID without running the command again. The timeout is in seconds."""

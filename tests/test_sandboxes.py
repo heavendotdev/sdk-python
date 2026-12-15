@@ -1,6 +1,7 @@
 import asyncio
 import pathlib
 import sys
+import threading
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
@@ -22,16 +23,89 @@ def project(server):
 
 
 class SandboxesTest(unittest.TestCase):
+    def test_stream_binary_resume_and_async(self):
+        with FakeHeaven([(200, RUNNING), (202, JOB),
+                         (200, dict(output="/w==", next=3, pending=True)),
+                         (200, dict(output="", next=3, pending=True)),
+                         (200, dict(output="YQ==", next=4, pending=False, exit_code=7)),
+                         (200, dict(output="YQ==", next=4, pending=False)),
+                         (200, dict(output="YQ==", next=3, pending=False))]) as server:
+            job = project(server).connect("s").exec("cmd", wait=False, request_id="j")
+            self.assertEqual(list(job.stream(2)), [bytes([255]), b"a"])
+            async def follow():
+                return [part async for part in job.stream_async(3)]
+            self.assertEqual(asyncio.run(follow()), [b"a"])
+            with self.assertRaises(SandboxFailed):
+                list(job.stream(3))
+            self.assertEqual([r.query["offset"] for r in server.seen[2:]], [["2"], ["3"], ["3"], ["3"], ["3"]])
+            self.assertTrue(all(r.path.endswith("/jobs/j/logs") for r in server.seen[2:]))
+
+    def test_batch_bound_and_order(self):
+        gate = threading.Barrier(2, timeout=5)
+        lock = threading.Lock()
+        active = set()
+        counts = []
+        creates = []
+
+        def answer(req):
+            if req.path == "/v1/sandboxes":
+                with lock:
+                    name = "s" + str(len(creates))
+                    creates.append(req.json)
+                    active.add(name)
+                    counts.append(len(active))
+                return 200, dict(RUNNING, sandbox=name)
+            name = req.path.split("/")[3]
+            if req.method == "DELETE":
+                with lock:
+                    active.remove(name)
+                return 200, dict(CLOSED, sandbox=name)
+            if req.json["command"] in ("0", "1"):
+                gate.wait()
+            return 200, dict(job=req.json["job"], pending=False, exit_code=int(req.json["command"]))
+
+        with FakeHeaven(default=answer) as server:
+            api = project(server)
+            with self.assertRaises(ValueError):
+                api.run_batch(["0"], max_concurrency=0, seconds=30)
+            self.assertEqual(api.run_batch([], max_concurrency=1, seconds=30), [])
+            jobs = api.run_batch(["0", "1", "2"], max_concurrency=2, snapshot="ready", seconds=30)
+            self.assertEqual([j.exit_code for j in jobs], [0, 1, 2])
+            self.assertEqual(max(counts), 2)
+            self.assertFalse(active)
+            self.assertEqual(creates, [dict(snapshot="ready", seconds=30)] * 3)
+            self.assertEqual(len(set(r.headers["idempotency-key"] for r in server.seen)), 9)
+
+    def test_batch_errors_and_cancel_race(self):
+        denied = 403, {"error": "denied", "code": "forbidden"}
+        for replies, paths in [
+            ([(200, RUNNING), denied, (200, CLOSED)], ["s/exec", "sandboxes/s"]),
+            ([(202, QUEUED), denied, (200, CLOSED)], ["sandbox-tickets/t", "t/cancel"]),
+            ([(202, QUEUED), denied, (409, {"error": "conflict", "code": "conflict"}), (200, RUNNING), (200, CLOSED)],
+             ["sandbox-tickets/t", "t/cancel", "sandbox-tickets/t", "sandboxes/s"]),
+        ]:
+            with FakeHeaven(replies) as server:
+                with self.assertRaises(DeniedError):
+                    project(server).run_batch(["first", "skip"], max_concurrency=1, seconds=30)
+                self.assertEqual(["/".join(r.path.split("/")[-2:]) for r in server.seen[1:]], paths)
+
+    def test_lifetime_budget(self):
+        with FakeHeaven([(200, RUNNING), (200, RUNNING)]) as server:
+            project(server).create(seconds=60, budget_micros=10000)
+            asyncio.run(project(server).create_async(seconds=60, budget_micros=10000))
+            for request in server.seen:
+                self.assertEqual(request.json, dict(seconds=60, budget_micros=10000))
+
     def test_reconnect_cancel_timeout_and_error(self):
         with FakeHeaven([(202, QUEUED), (200, QUEUED), (200, CLOSED),
                          (403, {"error": "wrong project", "code": "forbidden"}), (200, CLOSED)]) as server:
             api = project(server)
             with self.assertRaises(SandboxTimeout) as ex:
-                api.create("demo", size="small", seconds=60, timeout=0, nested=True,
+                api.create("demo", size="small", seconds=60, timeout=0, nested=True, idle_seconds=30, on_idle="files",
                            template="a" * 64, template_digest="b" * 64)
             first = server.seen[0]
             self.assertEqual((first.method, first.path), ("POST", "/v1/sandboxes"))
-            self.assertEqual(first.json, dict(name="demo", size="small", seconds=60, nested=True,
+            self.assertEqual(first.json, dict(name="demo", size="small", seconds=60, nested=True, idle_seconds=30, on_idle="files",
                                               template="a" * 64, template_digest="b" * 64))
             self.assertEqual(first.headers["authorization"], "Bearer test-project")
             self.assertEqual(len(server.seen), 1)
@@ -139,6 +213,29 @@ class SandboxesTest(unittest.TestCase):
             self.assertEqual((listed.created_at, listed.persistence), (created, "files"))
             self.assertEqual([r.method for r in server.seen], ["POST", "GET", "GET", "POST", "GET", "GET", "GET"])
             self.assertEqual(server.seen[-1].path, "/v1/sandboxes")
+
+    def test_snapshot_after_verified_backup(self):
+        saved = dict(snapshots=[dict(snapshot="ready", phase="ready")])
+        with FakeHeaven([(200, RUNNING), (202, dict(QUEUED, phase="stopping")), (200, dict(STOPPED, checkpoint="local")),
+                         (200, dict(STOPPED, checkpoint="durable")), (200, saved)]) as server:
+            box = project(server).connect("s").stop(wait=False)
+            receipt = box.snapshot("ready", request_id="pin", wait_for_durable=True)
+            self.assertEqual(receipt["phase"], "ready")
+            self.assertEqual([r.path for r in server.seen[2:4]], ["/v1/sandbox-tickets/t"] * 2)
+            self.assertEqual(server.seen[-1].json, dict(snapshot="ready", source_ticket="t"))
+            self.assertEqual(server.seen[-1].headers["idempotency-key"], "pin")
+
+    def test_never_snapshot_an_unverified_or_changed_save(self):
+        local = dict(SUSPENDED, checkpoint="local")
+        for reply in [dict(local, checkpoint=c) for c in ("expired", "blocked", "historical")] + [
+                dict(local, ticket="other", checkpoint="durable"), dict(local, sandbox="other", checkpoint="durable")]:
+            with FakeHeaven([(200, local), (200, reply)]) as server:
+                box = project(server).connect("s")
+                with self.assertRaises(SandboxTimeout):
+                    box.wait_durable(0)
+                with self.assertRaises(SandboxFailed):
+                    box.snapshot("ready", wait_for_durable=True)
+                self.assertEqual([r.method for r in server.seen], ["GET", "GET"])
 
     def test_named_disk_snapshot(self):
         saved = {"snapshots": [{"snapshot": "base", "phase": "ready"}]}
