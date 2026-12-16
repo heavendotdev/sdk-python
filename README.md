@@ -1,31 +1,42 @@
-# Heaven's Python SDK
+# Heaven Python SDK
 
-[Heaven](https://heaven.dev) gives every agent a computer: a persistent Linux
-Computer with root access, in pools that share CPU, memory and storage. Start
-with [getting started](https://heaven.dev/docs/getting-started) and the
-[SDK guide](https://heaven.dev/docs/sdks#python); [pricing](https://heaven.dev/pricing)
-has the prices.
+Fast, reliable, and cheap sandboxes for coding agents.
 
-A client for Heaven's HTTPS command API ([HTTP API guide](https://heaven.dev/docs/http-api)).
-It uses only Python's standard library and runs on Python 3.9 and later.
+Run tests in a Linux VM from Python. Disconnect while a job runs,
+retrieve its output by ID and [save the sandbox](https://heaven.dev/docs/saves) for later.
 
-Install it with `pip install heaven-sdk`.
+[Quickstart](https://heaven.dev/docs/getting-started) | [Python guide](https://heaven.dev/docs/sdks#python) | [Prices](https://heaven.dev/docs/spending#prices)
+
+## Installation
+
+Use Python 3.9 or newer and install the SDK with `python -m pip install heaven-sdk`.
+The SDK uses only the standard library.
 
 ## Project sandboxes
 
-Set a spending cap and fund your project in the dashboard. Create a project
-key with `create`, `status`, `exec`, `result` and `destroy` for this example.
-Set `HEAVEN_DOMAIN` to the **API host** in your project's **Settings**
-(hostname only) and `HEAVEN_API_KEY` to the project key. The example creates
-a temporary sandbox, runs a command and deletes the sandbox when the block exits.
+For local development, [install the CLI](https://heaven.dev/docs/cli#install)
+and run `hvn auth login` once. The SDK uses your selected project.
+After `hvn project use`, restart your program.
+
+For apps and CI, set `HEAVEN_API_KEY` to a [project key](https://heaven.dev/docs/keys#permissions)
+with `create`, `status`, `exec`, `result` and `destroy`. A key takes precedence
+over your CLI sign-in. For another deployment, also set `HEAVEN_DOMAIN` to
+its API hostname.
+
+This [example](https://github.com/heavendotdev/sdk-python/blob/main/examples/quickstart.py)
+creates a sandbox with a 60-second running limit. It starts `uname -s`,
+looks up the result by job ID, prints `Linux` and requests deletion on exit.
 
 ```python
 from heaven import Heaven
 
 api = Heaven().sandboxes
 with api.create(seconds=60) as box:
-    job = box.exec("printf hello", wait=False)
-    print(box.result(job.job).wait().text)
+    job = box.exec("uname -s", wait=False)
+    result = box.result(job.job).wait()
+    if result.exit_code != 0:
+        raise RuntimeError(result.text)
+    print(result.text, end="")
 ```
 
 Use `await api.create_async()`, `async with` and `await box.exec_async("pwd")` in an event loop. For detached work save the ticket from `api.create(wait=False)` and call `api.ticket(ticket).wait()` later. Catch `SandboxTimeout` to recover its `handle`.
@@ -112,10 +123,32 @@ and verify the whole file with a SHA-256 digest at `commit`.
 
 ### Limit outbound access
 
-With SDK 0.4.0, use `outbound="off"` at creation to disable outbound access.
+Use `outbound="off"` at creation to disable outbound access.
 The setting survives a restart or resume. See [outbound access](https://runtime.heaven.dev/docs/sandboxes#outbound).
 
-## Computers
+### Follow sandbox output
+
+Start a detached command with the logs permission, then read combined output as bytes. To reconnect, pass the byte count already received to `stream`.
+
+```python
+for chunk in job.stream():
+    print(chunk)
+```
+
+Use `sandboxes.run_batch` to [run commands in temporary sandboxes](https://runtime.heaven.dev/docs/sdks#batch) with a concurrency limit and automatic cleanup.
+
+Use `wait_for_durable=True` with `snapshot` on a stopped sandbox to [reuse installed dependencies](https://runtime.heaven.dev/docs/sdks#prepare) after the backup is verified. Remove saved credentials first.
+
+To [pause after five quiet minutes](https://runtime.heaven.dev/docs/sandboxes#idle), pass `idle_seconds=300, on_idle="memory"` at creation. Use the files mode with nested VMs.
+
+Use `budget_micros` at creation to [cap lifetime sandbox compute](https://runtime.heaven.dev/docs/spending#sandbox-cap) in US microdollars. Each run must fit the remaining amount.
+
+## Legacy Computers
+
+The following methods use the original Pools service and its own credentials.
+Project keys work with the sandbox API above. If you still use Computers,
+[export your work](https://pools.heaven.dev/docs/snapshots#export) before
+the service closes on December 23, 2026.
 
 ```python
 from heaven import Heaven
@@ -131,13 +164,6 @@ for c in client.computers.iter(pool="web", states=["failed"]):
     print(c.name, c.state_message)
 
 client.computers.delete("blog")
-```
-
-[`examples/quickstart.py`](examples/quickstart.py) creates a Computer,
-runs a command in it and deletes it:
-
-```sh
-HEAVEN_API_KEY=heaven1... python examples/quickstart.py my-first-box --pool web
 ```
 
 | Method | Request | Answers |
@@ -158,7 +184,7 @@ Each typed answer keeps the whole decoded `data` in `raw`, so a field
 Heaven adds is there before the SDK names it. `create()` makes one
 Computer. For `count`, `names` or `dry_run`, and for every other command,
 use `command()` with the fields as the
-[command reference](https://heaven.dev/docs/reference/commands) names them:
+[command reference](https://pools.heaven.dev/docs/reference/commands) names them:
 
 ```python
 client.command("pool rename", {"pool": "web", "name": "www"})
@@ -170,7 +196,7 @@ client.command("pool view", {"pool": "web"}).data
 program does, and sends each command to its route. A command added to
 Heaven works without a new SDK release.
 
-## Streamed exec
+### Streamed exec
 
 `exec_stream` gives a command's output as it is written, standard output
 and standard error apart, for a command that runs longer than `exec`'s 30
@@ -203,7 +229,7 @@ with client.exec_stream("blog", "make test") as run:
   command after an hour, and the minute more lets its last line arrive),
   apart from the client's `timeout` for other requests.
 
-## Files
+### Files
 
 ```python
 client.files.upload_file("blog", "site.tar", "/srv/site.tar", mode=0o644)
@@ -245,7 +271,7 @@ not the whole transfer.
 - Uploads and downloads connect directly: unlike other requests, they
   don't go through a proxy set in `HTTPS_PROXY`.
 
-## Errors
+### Errors
 
 A refusal raises one subclass of `HeavenError` for each `kind`:
 `InvalidError`, `UnauthenticatedError`, `DeniedError`,
@@ -272,10 +298,10 @@ A delete that some Computers refuse is not raised. Each refused Computer's
 `error` is in `result.failed`. A command that exits non-zero in `exec` is
 its result (`exit_code`), not an error.
 
-## Retries and request IDs
+### Retries and request IDs
 
 A change that takes a request ID (`create`, `delete`, `restart`, the
-snapshot changes and purchases: [HTTP API guide](https://heaven.dev/docs/reference/retries))
+snapshot changes and purchases: [HTTP API guide](https://pools.heaven.dev/docs/reference/retries))
 always carries one as its `Idempotency-Key`. The SDK makes the ID when you
 pass none, and the answer and any error carry it. Sending the change again
 with the same ID answers the first attempt. It never makes a second
@@ -306,7 +332,7 @@ Heaven's raises `UnknownOutcomeError` and is never sent again. A command in
 rules by default. It refuses `retry="idempotent"` for a change without a
 `request_id`.
 
-## The credential
+### The credential
 
 - The key goes only to the client's origin, over HTTPS. `http://` is
   refused except to a loopback address (tests).
@@ -317,7 +343,7 @@ rules by default. It refuses `retry="idempotent"` for a change without a
   query, fragment or `..` is refused.
 - `repr(client)` shows the origin, never the key.
 
-## Not in this version
+### Not in this version
 
 - Resuming a streamed `exec` whose stream was cut.
 - `export`, a Computer's whole disk.
@@ -338,20 +364,3 @@ dummy key. Its answers in `tests/fixtures` are copied from the lobby's own
 when they, or the routes the SDK sends to, differ from the lobby's
 (`tests/api_routes.json`, `internal/commandinput/request_id_commands.json`).
 When that happens, copy them again.
-
-## Follow sandbox output
-
-Start a detached command with the logs permission, then read combined output as bytes. To reconnect, pass the byte count already received to `stream`.
-
-```python
-for chunk in job.stream():
-    print(chunk)
-```
-
-Use `sandboxes.run_batch` to [run commands in temporary sandboxes](https://runtime.heaven.dev/docs/sdks#batch) with a concurrency limit and automatic cleanup.
-
-Use `wait_for_durable=True` with `snapshot` on a stopped sandbox to [reuse installed dependencies](https://runtime.heaven.dev/docs/sdks#prepare) after the backup is verified. Remove saved credentials first.
-
-To [pause after five quiet minutes](https://runtime.heaven.dev/docs/sandboxes#idle), pass `idle_seconds=300, on_idle="memory"` at creation. Use the files mode with nested VMs.
-
-Use `budget_micros` at creation to [cap lifetime sandbox compute](https://runtime.heaven.dev/docs/spending#sandbox-cap) in US microdollars. Each run must fit the remaining amount.

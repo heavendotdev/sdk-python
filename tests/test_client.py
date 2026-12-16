@@ -16,8 +16,10 @@ import os
 import pathlib
 import socket
 import sys
+import tempfile
 import unittest
 import uuid
+from unittest import mock
 from typing import Any, Dict, List
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -491,13 +493,45 @@ class TestRetryAfter(Case):
 
 class TestConstruction(unittest.TestCase):
     def test_a_credential_is_required(self) -> None:
-        saved = os.environ.pop("HEAVEN_API_KEY", None)
-        try:
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": home, "LOCALAPPDATA": home}, clear=True):
             with self.assertRaisesRegex(ValueError, "HEAVEN_API_KEY"):
                 Heaven()
-        finally:
-            if saved is not None:
-                os.environ["HEAVEN_API_KEY"] = saved
+
+    def test_project_login(self) -> None:
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": home, "LOCALAPPDATA": home}, clear=True):
+            root = pathlib.Path(home) / "heaven"
+            (root / "sign-in").mkdir(parents=True)
+            (root / "hvn-host").write_text("runtime.example\n")
+            session = root / "sign-in/runtime.example.json"
+            session.write_text('{"id":"current","token":"hcli_fixture","expires_at":"2099-01-01T00:00:00Z"}')
+            choice = root / "sign-in/runtime.example.json.project"
+            choice.write_text('{"session":"current","project":"11111111-2222-4333-8444-555555555555"}')
+            with mock.patch.object(Heaven, "_send") as send:
+                send.return_value.data = {"sandboxes": []}
+                client = Heaven()
+                self.assertEqual(client.sandboxes.list(), [])
+                self.assertEqual(send.call_args.args[1], "https://runtime.example/v1/sandboxes?project=11111111-2222-4333-8444-555555555555")
+                self.assertEqual(send.call_args.args[3]["Authorization"], "Bearer hcli_fixture")
+                with self.assertRaises(ValueError):
+                    client.request("GET", "/v1/sandboxes", query={"project": "other"})
+                self.assertEqual(send.call_count, 1)
+            with self.assertRaises(ValueError):
+                Heaven(base_url="https://other.example")
+            with mock.patch.dict(os.environ, {"HEAVEN_PROJECT_ID": "other"}):
+                with self.assertRaisesRegex(ValueError, "HEAVEN_PROJECT_ID"):
+                    Heaven()
+            choice.write_text('{"session":"previous","project":"11111111-2222-4333-8444-555555555555"}')
+            with self.assertRaisesRegex(ValueError, "project use"):
+                Heaven()
+            session.write_text('{"id":"current","token":"hcli_fixture","expires_at":"2001-01-01T00:00:00Z"}')
+            with self.assertRaisesRegex(ValueError, "auth login"):
+                Heaven()
+            self.assertEqual(Heaven("explicit").base_url, "https://heaven.dev")
+            os.environ["HEAVEN_DOMAIN"] = "unrelated.example"
+            with self.assertRaisesRegex(ValueError, "HEAVEN_DOMAIN"):
+                Heaven()
+            os.environ["HEAVEN_API_KEY"] = "explicit"
+            self.assertEqual(Heaven().base_url, "https://unrelated.example")
 
     def test_plain_http_is_for_loopback_only(self) -> None:
         with self.assertRaisesRegex(ValueError, "in the clear"):
@@ -514,10 +548,26 @@ class TestConstruction(unittest.TestCase):
 
 
 class TestExample(Case):
-    """examples/quickstart.py, start to end, against a lobby that keeps
-    what it is told."""
+    """Run the sandbox quickstart and legacy Computer example against a loopback lobby."""
 
-    def test_quickstart_creates_runs_and_deletes(self) -> None:
+    def test_quickstart_reads_the_job_result_and_cleans_up(self) -> None:
+        path = HERE.parent / "examples" / "quickstart.py"
+        spec = importlib.util.spec_from_file_location("quickstart", path)
+        assert spec and spec.loader
+        quickstart = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(quickstart)
+        box = dict(sandbox="s", ticket="t", phase="running")
+        job = dict(sandbox="s", job="j")
+        replies = [(200, box), (202, dict(job, pending=True)),
+                   (200, dict(job, exit_code=0, output=base64.b64encode(b"Linux\n").decode())),
+                   (200, dict(box, phase="closed", outcome="destroyed"))]
+        with FakeHeaven(replies) as fake, contextlib.redirect_stdout(io.StringIO()) as out:
+            quickstart.main(self.client(fake))
+        self.assertEqual(out.getvalue(), "Linux\n")
+        self.assertEqual(fake.seen[2].path, "/v1/sandboxes/s/jobs/j")
+        self.assertEqual((fake.seen[-1].method, fake.seen[-1].path), ("DELETE", "/v1/sandboxes/s"))
+
+    def test_legacy_example_creates_runs_and_deletes(self) -> None:
         state: Dict[str, Any] = {}
         create = data("computers/create")
 
@@ -536,7 +586,7 @@ class TestExample(Case):
                 return ok(data("computers/delete"))
             return refusal(404, kind="not_found", message="no")
 
-        spec = importlib.util.spec_from_file_location("quickstart", HERE.parent / "examples" / "quickstart.py")
+        spec = importlib.util.spec_from_file_location("legacy", HERE.parent / "examples" / "legacy_computers.py")
         assert spec and spec.loader
         quickstart = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(quickstart)

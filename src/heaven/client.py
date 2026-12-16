@@ -1,10 +1,8 @@
-"""The client for Heaven's HTTPS command API (docs/API.md).
+"""The HTTP client for Heaven sandboxes and legacy Computers.
 
-One :class:`Heaven` holds a credential and an origin. Its typed methods
-cover the common routes (Computers, operations, ``exec``); :meth:`Heaven.command`
-sends any command in the catalog by its name, routed by the catalog that
-``GET /v1/command/`` answers, so a command added to Heaven works here
-without an SDK release.
+One :class:`Heaven` holds a credential and an origin. Use ``sandboxes``
+with a CLI sign-in or project key. The legacy command catalog covers Computers,
+operations and command execution.
 
 Retries follow each command's ``retry`` in the catalog (docs/API.md,
 "Retries"):
@@ -36,6 +34,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
 
+from ._login import project_login
 from ._version import __version__
 from .errors import (
     KINDS,
@@ -105,12 +104,14 @@ class _Lost(Exception):
 
 
 class Heaven:
-    """A client for one Heaven deployment.
+    """A client for running commands in Heaven sandboxes. Use ``sandboxes`` with a CLI sign-in or project key.
+    The Computer API is for legacy pools.
 
     Args:
         api_key: the bearer credential: a project key, an API key, a CLI
             sign-in's key or a signed ``heaven0`` token. Defaults to
-            ``HEAVEN_API_KEY``.
+            ``HEAVEN_API_KEY``. Without a key or an explicit address,
+            sandbox requests use the project saved by ``hvn auth login``.
         domain: the deployment, as the ``heaven`` program's
             ``HEAVEN_DOMAIN``: ``heaven.dev`` by default.
         base_url: the origin to send to, overriding ``domain``. ``http://``
@@ -133,8 +134,12 @@ class Heaven:
         max_retries: int = 2,
         max_retry_wait: float = 30.0,
     ) -> None:
-        key = api_key if api_key is not None else os.environ.get("HEAVEN_API_KEY", "")
-        if not key:
+        key = api_key if api_key is not None else os.environ.get("HEAVEN_API_KEY")
+        self._login = None
+        if key is None and base_url is None and domain is None:
+            self._login = project_login()
+            base_url = self._login[0]
+        elif not key:
             raise ValueError("No credential: pass api_key or set HEAVEN_API_KEY.")
         if base_url is None:
             base_url = "https://" + (domain or os.environ.get("HEAVEN_DOMAIN") or DEFAULT_DOMAIN)
@@ -143,7 +148,7 @@ class Heaven:
         self._file_timeout = 90.0 if timeout is None else timeout
         self.max_retries = max_retries
         self.max_retry_wait = max_retry_wait
-        self._api_key = key
+        self._api_key = key or ""
         self._catalog: Optional[Dict[str, Dict[str, Any]]] = None
         self._sleep: Callable[[float], None] = time.sleep
         self.computers = Computers(self)
@@ -328,12 +333,20 @@ class Heaven:
         if _is_sandbox_files(path) and timeout is None:
             timeout = self._file_timeout
         url = self.base_url + _checked_path(path)
+        key = self._api_key
+        if self._login:
+            origin, key, project = self._login
+            if self.base_url != origin or not _is_project_path(path) or "%" in path:
+                raise ValueError("Use an API key for calls outside the signed-in project.")
+            if query and "project" in query and query["project"] != project:
+                raise ValueError("Choose the project with hvn project use.")
+            query = {**(query or {}), "project": project}
         if query:
             url += "?" + _encode_query(query)
         if urllib.parse.urlsplit(url)[:2] != urllib.parse.urlsplit(self.base_url)[:2]:
             raise ValueError(f"{path!r} would leave {self.base_url}.")
         headers = {
-            "Authorization": "Bearer " + self._api_key,
+            "Authorization": "Bearer " + key,
             "Accept": "application/json",
             "Accept-Encoding": "gzip",
             "User-Agent": f"heaven-python/{__version__}",

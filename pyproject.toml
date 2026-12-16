@@ -5,7 +5,8 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "heaven-sdk"
 dynamic = ["version"]
-description = "A client for Heaven's HTTPS command API"
+description = "Fast, reliable, and cheap sandboxes for coding agents."
+keywords = ["heaven", "sandbox", "coding agents", "linux"]
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]

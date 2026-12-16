@@ -1,11 +1,10 @@
-"""Heaven's Python SDK: a client for the HTTPS command API (docs/API.md).
+"""Run code in Heaven Linux sandboxes for coding agents.
 
     from heaven import Heaven
 
-    client = Heaven()  # HEAVEN_API_KEY, and HEAVEN_DOMAIN or heaven.dev
-    created = client.computers.create("blog", pool="web")
-    client.operations.wait(created.operation)
-    print(client.exec("blog", "uname -a").text)
+    with Heaven().sandboxes.create(seconds=60) as box:
+        job = box.exec("uname -s", wait=False)
+        print(box.result(job.job).wait().text, end="")
 """
 from ._version import __version__
 from .client import Computers, Heaven, Operations, Response

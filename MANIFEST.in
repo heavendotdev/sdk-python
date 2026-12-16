@@ -1,2 +1,2 @@
-include examples/quickstart.py
+include examples/quickstart.py examples/legacy_computers.py
 recursive-include tests *.py *.json
