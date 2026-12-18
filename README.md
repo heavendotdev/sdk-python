@@ -145,15 +145,19 @@ Use `budget_micros` at creation to [cap lifetime sandbox compute](https://heaven
 
 ## Legacy Computers
 
-The following methods use the original Pools service and its own credentials.
-Project keys work with the sandbox API above. If you still use Computers,
-[export your work](https://pools.heaven.dev/docs/snapshots#export) before
-the service closes on December 23, 2026.
+[Export your work](https://pools.heaven.dev/docs/snapshots#export) before
+Computers and pools close at the end of December 23, 2026 UTC.
+See [Moving from Heaven Computers](https://heaven.dev/docs/pools).
+
+For legacy requests only, set `HEAVEN_DOMAIN=pools.heaven.dev` and provide
+your existing Computer API key through `HEAVEN_API_KEY` in the same process.
+Keep these settings separate from sandbox clients. Never send a project
+key to the legacy service.
 
 ```python
 from heaven import Heaven
 
-client = Heaven()  # HEAVEN_API_KEY; HEAVEN_DOMAIN, or heaven.dev
+client = Heaven()
 
 created = client.computers.create("blog", pool="web")
 op = client.operations.wait(created.operation)        # up to 10 minutes
