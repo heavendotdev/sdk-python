@@ -3,13 +3,11 @@ from heaven import Heaven
 
 
 def main(client: Heaven) -> None:
-    api = client.sandboxes
-    with api.create(seconds=60) as box:
-        job = box.exec("uname -s", wait=False)
-        result = box.result(job.job).wait()
-        if result.exit_code != 0:
-            raise RuntimeError(result.text)
-        print(result.text, end="")
+    with client.sandboxes.create() as box:
+        job = box.exec("uname -s")
+        if job.exit_code != 0:
+            raise RuntimeError(job.stderr)
+        print(job.stdout, end="")
 
 
 if __name__ == "__main__":
