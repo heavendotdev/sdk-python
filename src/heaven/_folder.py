@@ -8,31 +8,30 @@ links are written last, and no link in the local folder is followed.
 """
 from __future__ import annotations
 
-import base64
+import asyncio
 import contextlib
 import gzip
 import hashlib
 import io
+import math
 import os
 import re
 import stat
 import tarfile
-import threading
 import time
 import uuid
 import zlib
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Deque, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, BinaryIO, Callable, Coroutine, Deque, Dict, Iterator, List, Optional, Set, Tuple, TypeVar, Union, cast
 
-from .client import RECONNECT
+from . import _contract, _wire
+from ._core import SandboxCopy
+from .client import BLOCKING, GRACE, NATIVE, RECONNECT, block, outlast, send
 from .errors import HeavenError
 
-if TYPE_CHECKING:
-    from .client import Heaven
-
 # Every chunk of a stream but the last has this size.
-_CHUNK = 512 * 1024
+_CHUNK = _wire.PART
 # How many chunks are on their way at once.
 _AT_ONCE = 4
 # Files up to this size are read before they are sent, so one that changes
@@ -49,7 +48,8 @@ _INVALID = "is not valid in a folder copy"
 _WINDOWS_NAME = re.compile(
     r"""[\\:<>"|?*\x00-\x1f]|[. ]\Z|^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9\u00b9\u00b2\u00b3])\s*(\.|\Z)""", re.I)
 
-Report = Tuple[int, List[str], List[str]]
+_T = TypeVar("_T")
+_A = TypeVar("_A")
 
 
 def _refuse(name: str, why: str) -> HeavenError:
@@ -136,7 +136,7 @@ class _Packer:
         self.skipped: List[str] = []
         self.changed: List[str] = []
 
-    def pack(self, source: str) -> Report:
+    def pack(self, source: str) -> SandboxCopy:
         found = os.stat(source)
         if stat.S_ISDIR(found.st_mode):
             self._pack_folder(".", source, found)
@@ -144,7 +144,15 @@ class _Packer:
             self._pack_file(".", source, found)
         else:
             raise _refuse(source, "is not a file or a folder")
-        return self.files, self.skipped, self.changed
+        return SandboxCopy(self.files, self.skipped, self.changed)
+
+    def pack_content(self, data: bytes) -> SandboxCopy:
+        """``data`` as a file for its owner alone, like one that Heaven
+        writes in one request."""
+        entry = tarfile.TarInfo(".")
+        entry.size, entry.mode, entry.mtime = len(data), 0o600, round(time.time(), 6)
+        self._tar.addfile(entry, io.BytesIO(data))
+        return SandboxCopy(1, [], [])
 
     def _add(self, name: str, kind: bytes, found: os.stat_result, size: int = 0, target: str = "",
              content: Optional[Any] = None) -> None:
@@ -225,7 +233,7 @@ def _unchanged(before: os.stat_result, now: os.stat_result) -> bool:
 
 
 @contextlib.contextmanager
-def _entries(staged: str) -> Iterator[Iterator[Tuple[tarfile.TarInfo, tarfile.TarFile]]]:
+def _entries(staged: Union[str, BinaryIO]) -> Iterator[Iterator[Tuple[tarfile.TarInfo, tarfile.TarFile]]]:
     def each(tar: tarfile.TarFile) -> Iterator[Tuple[tarfile.TarInfo, tarfile.TarFile]]:
         while True:
             entry = tar.next()
@@ -401,69 +409,149 @@ class _NoLinks(Exception):
 # ---- The copy
 
 
+_LOOK = "The sandbox may have replaced files, so look at them before you try again."
+
+
 class _Copy:
     """One copy, which the sandbox knows by its ID. It knows a repeated step
-    by its offset, so a lost answer does no harm."""
+    by its offset, so a lost answer does no harm. The disk work always runs
+    in one thread that waits for the steps with ``now`` and ``later``. Who
+    sends them differs: this class does, from threads of its own."""
 
-    def __init__(self, client: Heaven, path: str, direction: str, remote: str):
-        self._client, self._path = client, path
+    io: Any = BLOCKING
+
+    def __init__(self, client: Any, sandbox: str, direction: str, remote: str):
+        self._client, self._sandbox = client, sandbox
         self._transfer = {"id": str(uuid.uuid4()), "direction": direction, "path": remote}
         self._run: Optional[str] = None
-        self._stopped = threading.Event()
+        #: When the steps have to end, once the copy was stopped.
+        self._end = math.inf
+        #: Whether the sandbox can be putting files in place, because the
+        #: commit of an upload is on its way.
+        self.placing = False
+        self._senders: Optional[ThreadPoolExecutor] = None
+
+    def now(self, step: Coroutine[Any, Any, _T]) -> _T:
+        """The answer to a step."""
+        return block(step)
+
+    def later(self, step: Coroutine[Any, Any, _T]) -> Future[_T]:
+        """Send a step while the caller goes on."""
+        if self._senders is None:
+            self._senders = ThreadPoolExecutor(_AT_ONCE, thread_name_prefix="heaven-copy")
+        return self._senders.submit(block, step)
+
+    def __enter__(self) -> _Copy:
+        return self
+
+    def __exit__(self, kind: Any, *exc: Any) -> None:
+        if kind is not None:
+            self._end = time.monotonic()
+            self.now(self.abort())
+        if self._senders:
+            self._senders.shutdown()
 
     def _going_on(self) -> float:
-        if self._stopped.is_set():
-            raise HeavenError("The copy was stopped.", code="file_refused")
-        return RECONNECT
+        left = self._end - time.monotonic()
+        if left <= 0:
+            raise HeavenError("The copy was stopped.", code="file_refused", outcome_unknown=self.placing)
+        return min(left, RECONNECT)
 
-    def _step(self, step: str, data: Optional[bytes] = None, *, remaining: Optional[Callable[[], float]] = None,
-              **fields: Any) -> Dict[str, Any]:
-        body: Dict[str, Any] = {"transfer": {**self._transfer, "step": step, **fields}}
-        if self._run:
-            body["run"] = self._run
-        if data is not None:
-            body["data"] = base64.b64encode(data).decode("ascii")
-        reply = self._client._request("POST", self._path, body=body, remaining=remaining or self._going_on,
-                                      reconnect=RECONNECT if self._run else 0)
+    async def _step(self, step: str, data: Optional[bytes] = None, *, remaining: Optional[Callable[[], float]] = None,
+                    **fields: Any) -> Dict[str, Any]:
+        transfer = cast(_contract.TransferStep, {**self._transfer, "step": step, **fields})
+        ask = _contract.transfer_request(self._sandbox, transfer=transfer, data=data, run=self._run)
+        # A caller cannot send a step again, so its key would not help them.
+        repeat = _LOOK if self.placing else "Try again."
+        reply: Dict[str, Any] = await send(self.io, self._client, ask, remaining=remaining or self._going_on,
+                                           reconnect=RECONNECT if self._run else 0, repeat=repeat)
         self._run = reply["run"]
         return reply
 
-    def start(self) -> None:
-        self._step("start")
+    async def start(self) -> None:
+        await self._step("start")
 
-    def send(self, offset: int, data: bytes) -> None:
-        self._step("chunk", data, offset=offset)
+    async def send(self, offset: int, data: bytes) -> None:
+        await self._step("chunk", data, offset=offset)
 
-    def receive(self, offset: int) -> Tuple[bytes, bool]:
+    async def receive(self, offset: int) -> Tuple[bytes, bool]:
         """The chunk at an offset, and whether more follows."""
         while True:
-            reply = self._step("chunk", offset=offset)
+            reply = await self._step("chunk", offset=offset)
             # Nothing yet means that the sandbox still reads its files.
             if reply.get("data") or not reply.get("growing"):
-                return base64.b64decode(reply.get("data") or ""), bool(reply.get("growing"))
+                return _contract.decoded(reply.get("data") or "", "base64"), bool(reply.get("growing"))
 
-    def commit(self, digest: str) -> Dict[str, Any]:
+    async def commit(self, digest: str) -> Dict[str, Any]:
         """Have the sandbox check the stream and, for an upload, put it in
         place."""
-        while True:
-            reply = self._step("commit", digest=digest)
-            if not reply.get("growing"):
-                return reply
+        self.placing = self._transfer["direction"] == "unpack"
+        begun = False
+        try:
+            while True:
+                reply = await self._step("commit", digest=digest)
+                if not reply.get("growing"):
+                    # The copy is over, so nothing is left to abort.
+                    self.placing, self._run = False, None
+                    return reply
+                begun = self.placing
+        except HeavenError as error:
+            if begun and not error.outcome_unknown:
+                # The commit had begun, and this is only about asking again.
+                error.outcome_unknown, error.message = True, f"{error.message} {_LOOK}"
+                error.args = (error.message,)
+            self.placing = self.placing and error.outcome_unknown
+            raise
 
-    def abort(self) -> None:
-        """End what is under way, and let the sandbox forget the copy."""
-        self._stopped.set()
+    async def abort(self) -> None:
+        """Let the sandbox forget the copy."""
         if self._run:
             end = time.monotonic() + 5
             with contextlib.suppress(Exception):
-                self._step("abort", remaining=lambda: max(0.1, end - time.monotonic()))
+                await self._step("abort", remaining=lambda: max(0.1, end - time.monotonic()))
+
+
+class _LoopCopy(_Copy):
+    """A copy whose steps are sent by an event loop. Only its disk work, which
+    no event loop can do, has a thread."""
+
+    io = NATIVE
+
+    def __init__(self, *args: Any):
+        super().__init__(*args)
+        self._loop = asyncio.get_running_loop()
+        self._sending: Set[Optional[asyncio.Task[Any]]] = set()
+
+    def now(self, step: Coroutine[Any, Any, _T]) -> _T:
+        return self.later(step).result()
+
+    def later(self, step: Coroutine[Any, Any, _T]) -> Future[_T]:
+        return asyncio.run_coroutine_threadsafe(self._known(step), self._loop)
+
+    async def _known(self, step: Coroutine[Any, Any, _T]) -> _T:
+        """A step that ``stop`` can end. Both run in the event loop, so a step
+        is known before it looks at ``_end``, or begins after that was set."""
+        task = asyncio.current_task()
+        self._sending.add(task)
+        try:
+            return await step
+        finally:
+            self._sending.discard(task)
+
+    def stop(self) -> None:
+        """End the steps under way, so that the thread ends the copy. Once a
+        commit is on its way the sandbox goes on with it whatever happens
+        here, so that has a little longer to be known."""
+        grace = GRACE if self.placing else 0
+        self._end = time.monotonic() + grace
+        self._loop.call_later(grace, lambda: [task.cancel() for task in list(self._sending) if task])
 
 
 class _Chunks(io.RawIOBase):
     """Takes the stream and sends it in chunks, a few at once."""
 
-    def __init__(self, copy: _Copy, pool: ThreadPoolExecutor):
-        self._copy, self._pool = copy, pool
+    def __init__(self, copy: _Copy):
+        self._copy = copy
         self._sending: Deque[Future[None]] = deque()
         self._part = bytearray()
         self._offset = 0
@@ -486,7 +574,7 @@ class _Chunks(io.RawIOBase):
     def _send(self, chunk: bytes) -> None:
         while len(self._sending) >= _AT_ONCE:
             self._settle()
-        self._sending.append(self._pool.submit(self._copy.send, self._offset, chunk))
+        self._sending.append(self._copy.later(self._copy.send(self._offset, chunk)))
         self._offset += len(chunk)
 
     def _settle(self) -> None:
@@ -504,57 +592,173 @@ class _Chunks(io.RawIOBase):
         return self.sum.hexdigest()
 
 
-@contextlib.contextmanager
-def _copying(client: Heaven, path: str, direction: str, remote: str) -> Iterator[Tuple[_Copy, ThreadPoolExecutor]]:
-    copy = _Copy(client, path, direction, remote)
-    with ThreadPoolExecutor(_AT_ONCE, thread_name_prefix="heaven-copy") as pool:
-        try:
-            copy.start()
-            yield copy, pool
-        except BaseException:
-            copy.abort()
-            raise
+class _Arriving(io.RawIOBase):
+    """The stream of a sandbox as a file to read, with its digest."""
+
+    def __init__(self, copy: _Copy):
+        self._chunks = _arriving(copy)
+        self._part = memoryview(b"")
+        self.sum = hashlib.sha256()
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        while not self._part:
+            chunk = next(self._chunks, None)
+            if chunk is None:
+                return 0
+            self.sum.update(chunk)
+            self._part = memoryview(chunk)
+        size = min(len(buffer), len(self._part))
+        buffer[:size], self._part = self._part[:size], self._part[size:]
+        return size
 
 
-def upload(client: Heaven, path: str, local: str, remote: str) -> Report:
-    os.stat(local)
-    with _copying(client, path, "unpack", remote) as (copy, pool):
-        chunks = _Chunks(copy, pool)
+def _arriving(copy: _Copy) -> Iterator[bytes]:
+    """The chunks of the sandbox's stream in order. A few are asked for at
+    once."""
+    asked: Deque[Future[Tuple[bytes, bool]]] = deque()
+    offset, more = 0, True
+    while more:
+        while len(asked) < _AT_ONCE:
+            asked.append(copy.later(copy.receive(offset)))
+            offset += _CHUNK
+        data, more = asked.popleft().result()
+        yield data
+    for late in asked:
+        late.exception()  # past the end
+
+
+def _upload(copy: _Copy, pack: Callable[[_Packer], SandboxCopy]) -> SandboxCopy:
+    with copy:
+        copy.now(copy.start())
+        chunks = _Chunks(copy)
         with gzip.GzipFile(fileobj=chunks, mode="wb", compresslevel=1, mtime=0) as plain, tarfile.open(
                 fileobj=plain, mode="w|", format=tarfile.PAX_FORMAT, encoding="utf-8", errors="surrogateescape") as tar:
-            report = _Packer(tar).pack(local)
-        written = copy.commit(chunks.finish()).get("files", 0)
-        if written != report[0]:
-            raise _refuse("The copy", f"is not complete: the sandbox wrote {written} of {report[0]} files")
+            report = pack(_Packer(tar))
+        written = copy.now(copy.commit(chunks.finish())).get("files", 0)
+        if written != report.files:
+            raise _refuse("The copy", f"is not complete: the sandbox wrote {written} of {report.files} files")
         return report
 
 
-def download(client: Heaven, path: str, remote: str, local: str) -> Report:
+def _download(copy: _Copy, local: str) -> SandboxCopy:
     target = os.path.abspath(local)
     # The whole stream waits beside the target, so a copy that fails changes
     # nothing.
     staged = os.path.join(os.path.dirname(target), f".heaven-{uuid.uuid4()}.part")
     try:
-        with _copying(client, path, "pack", remote) as (copy, pool):
+        with copy:
+            copy.now(copy.start())
             os.makedirs(os.path.dirname(target), exist_ok=True)
             digest = hashlib.sha256()
             with open(staged, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as part:
-                asked: Deque[Future[Tuple[bytes, bool]]] = deque()
-                offset, more = 0, True
-                while more:
-                    while len(asked) < _AT_ONCE:
-                        asked.append(pool.submit(copy.receive, offset))
-                        offset += _CHUNK
-                    data, more = asked.popleft().result()
+                for data in _arriving(copy):
                     digest.update(data)
                     part.write(data)
-                for late in asked:
-                    late.exception()  # past the end
-            reply = copy.commit(digest.hexdigest())
+            reply = copy.now(copy.commit(digest.hexdigest()))
             _check(staged, target, reply.get("files", 0))
             unpacker = _Unpacker()
             unpacker.unpack(staged, target)
-            return unpacker.files, unpacker.skipped + reply.get("skipped", []), reply.get("changed", [])
+            return SandboxCopy(unpacker.files, unpacker.skipped + reply.get("skipped", []), reply.get("changed", []))
     finally:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(staged)
+
+
+@contextlib.contextmanager
+def _one_file(copy: _Copy) -> Iterator[None]:
+    """Have an error say what became of the file. Each step is a change with
+    a key, but only the commit of an upload changes the file, and no key finds
+    out whether it did."""
+    try:
+        yield
+    except HeavenError as error:
+        if copy.placing:
+            raise HeavenError("The sandbox did not confirm the write, so the file may have been written. Look at the path before "
+                              "you write it again.", code="outcome_unknown") from error
+        error.outcome_unknown, error.idempotency_key = False, None
+        raise
+
+
+def _read(copy: _Copy, path: str) -> Tuple[bytes, bool]:
+    """The content of a file, and whether it changed meanwhile. It is never on
+    this computer's disk, and nobody gets it before its digest was compared."""
+    data: Optional[bytes] = None
+    with copy:
+        copy.now(copy.start())
+        arriving, names = _Arriving(copy), _Names()
+        stream = io.BufferedReader(arriving)
+        with _entries(stream) as entries:
+            for entry, tar in entries:
+                names.add(entry)
+                content = tar.extractfile(entry)
+                if content is None:
+                    # The first chunk says so. What is in it is not read.
+                    raise _refuse(path, "leads to a folder. Copy it with copy_to_local")
+                data = content.read()
+        while stream.read(_CHUNK):
+            pass  # what follows the file, for the digest
+        reply = copy.now(copy.commit(arriving.sum.hexdigest()))
+    if data is None or reply.get("files", 0) != 1:
+        raise _refuse("The copy", "is not complete")
+    return data, bool(reply.get("changed"))
+
+
+async def write(io: Any, client: Any, sandbox: str, path: str, data: bytes) -> None:
+    """Put a file of any size in place, once all of it has arrived."""
+    await _copied(io, _upload, client, sandbox, "unpack", path, lambda packer: packer.pack_content(data))
+
+
+async def read(io: Any, client: Any, sandbox: str, path: str) -> Tuple[bytes, bool]:
+    """The content of a file of any size, and whether it changed meanwhile."""
+    return await _copied(io, _read, client, sandbox, "pack", path, path)
+
+
+async def _copied(io: Any, work: Callable[[Any, _A], _T], client: Any, sandbox: str, direction: str, path: str, what: _A) -> _T:
+    copy = (_LoopCopy if io is NATIVE else _Copy)(client, sandbox, direction, path)
+    with _one_file(copy):
+        return await _in_loop(work, copy, what) if isinstance(copy, _LoopCopy) else work(copy, what)
+
+
+def upload(client: Any, sandbox: str, local: str, remote: str) -> SandboxCopy:
+    os.stat(local)
+    return _upload(_Copy(client, sandbox, "unpack", remote), lambda packer: packer.pack(local))
+
+
+def download(client: Any, sandbox: str, remote: str, local: str) -> SandboxCopy:
+    return _download(_Copy(client, sandbox, "pack", remote), local)
+
+
+async def upload_async(client: Any, sandbox: str, local: str, remote: str) -> SandboxCopy:
+    os.stat(local)
+    return await _in_loop(_upload, _LoopCopy(client, sandbox, "unpack", remote), lambda packer: packer.pack(local))
+
+
+async def download_async(client: Any, sandbox: str, remote: str, local: str) -> SandboxCopy:
+    return await _in_loop(_download, _LoopCopy(client, sandbox, "pack", remote), local)
+
+
+async def _in_loop(work: Callable[[_LoopCopy, _A], _T], copy: _LoopCopy, what: _A) -> _T:
+    # A thread of its own: many copies in the loop's shared threads would hold
+    # up everything else that needs one.
+    disk = ThreadPoolExecutor(1, thread_name_prefix="heaven-copy")
+    try:
+        done = asyncio.wrap_future(disk.submit(work, copy, what))
+        try:
+            await asyncio.wait({done})
+        except asyncio.CancelledError:
+            # The thread sees its steps end and cleans up. Files that are
+            # being put in place are finished first.
+            copy.stop()
+            await outlast(done)
+            error = done.exception()
+            if error is not None and copy.placing:
+                raise HeavenError("The copy was cancelled while the sandbox put its files in place, and it did not say that "
+                                  "it has ended. Files may have been replaced, and it can still go on. Look at them before "
+                                  "you copy again.", code="no_answer", outcome_unknown=True) from error
+            raise  # The error is only that the copy was stopped.
+        return done.result()
+    finally:
+        disk.shutdown(wait=False)

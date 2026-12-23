@@ -8,6 +8,7 @@ import pathlib
 import stat
 import tarfile
 import tempfile
+import threading
 import unittest
 
 from fake_heaven import DROP, HeavenTest, refusal, sandbox
@@ -136,6 +137,33 @@ class FolderTest(HeavenTest):
         self.holding(stream(items), 3).download("app", target)
         self.assertEqual(tree(top / "outside"), before)
         self.assertEqual(tree(target), {"a": ("0o755", "/"), "a/kept": ("0o644", b"new"), "b": ("0o644", b"new"), "c": "../outside/kept"})
+
+    def test_a_copy_that_fails_ends_its_other_steps_and_forgets_itself(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        big = pathlib.Path(folder.name, "big")
+        big.write_bytes(os.urandom(6 * 512 * 1024))
+        refused = threading.Event()
+
+        def answer(r):
+            if r.method == "GET":
+                return sandbox("running")
+            step = r.json["transfer"]
+            if step["step"] == "chunk" and step["offset"] == 0:
+                refused.set()
+                return refusal(409, "file_refused")
+            if step["step"] == "chunk":
+                refused.wait(10)
+                return DROP  # and asked for again, for as long as the copy goes on
+            return 200, {"run": "r", "files": 1}
+
+        server = self.serve(answer=answer)
+        with self.assertRaises(HeavenError) as raised:
+            server.client().sandboxes.get("s").upload(big, "big")
+        self.assertEqual(raised.exception.code, "file_refused")
+        steps = [r.json["transfer"]["step"] for r in server.seen if r.method == "POST"]
+        # What was on its way can still arrive, and nothing goes out again.
+        self.assertLessEqual(len(steps[steps.index("abort"):]), 4)
 
 
 if __name__ == "__main__":

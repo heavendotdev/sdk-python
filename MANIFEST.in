@@ -1,2 +1,3 @@
-include examples/quickstart.py
+include examples/quickstart.py examples/async_quickstart.py examples/reconnect.py
 recursive-include tests *.py *.json
+include tests/go-folder.go tests/go-folder.tar.gz

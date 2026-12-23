@@ -19,12 +19,12 @@ def smoke(client):
     check(account["selected"] == account["project"]["id"], "wrong project selected")
     key = "smoke-" + uuid4().hex
     memory = os.getenv("HEAVEN_TEST_MEMORY_SIZE")
-    options = dict(size=memory, name=key, idempotency_key=key, stop_after_seconds=60, labels={"test": "smoke"}, wait=False)
+    options = dict(size=memory, name=key, idempotency_key=key, stop_after_seconds=60, labels={"test": "smoke"})
     accepted = api.create(**options)
     try:
-        repeated = api.create(**options)
+        repeated = api.create(**options, wait=False)
         check(repeated.id == accepted.id and repeated.run == accepted.run, "create retry changed the target")
-        accepted.wait()
+        repeated.wait()
         box = api.get_run(accepted.run)
         check(box.state == "running" and box.id == accepted.id, "the run did not reach running")
         check(api.get(box.name).id == box.id, "the name led to another sandbox")

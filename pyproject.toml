@@ -13,6 +13,10 @@ license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.9"
 dependencies = []
 
+[project.optional-dependencies]
+# AsyncHeaven's requests. 0.27 is the first with today's proxy and TLS options.
+async = ["httpx>=0.27,<1"]
+
 [project.urls]
 Homepage = "https://heaven.dev"
 Documentation = "https://heaven.dev/docs/sdks#python"

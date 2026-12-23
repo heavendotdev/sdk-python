@@ -1,8 +1,7 @@
 # Publishes this SDK when main holds a version PyPI lacks, then
-# tags it vVERSION. Main is a copy of the SDK as heaven.dev runs it, which
-# Heaven pushes once production runs it; its tests passed before it merged.
-# Its source and this file are kept in Heaven's own repository: a change
-# made here is replaced by the next copy.
+# tags it vVERSION. Main is a copy of the SDK from Heaven's own repository,
+# which keeps its source and this file: a change made here is replaced by
+# the next copy.
 name: publish
 on:
   push:
