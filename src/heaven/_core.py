@@ -54,7 +54,9 @@ class SandboxCopy:
 
     #: The number of files and links.
     files: int
-    #: Sockets, pipes and devices, which cannot be copied.
+    #: Sockets, pipes and devices, which cannot be copied, and after a download
+    #: names that this computer cannot tell from an earlier one, such as
+    #: ``readme`` after ``README``.
     skipped: List[str]
     #: Files that a program wrote to during the copy. Check them.
     changed: List[str]

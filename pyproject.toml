@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "heaven-sdk"
 dynamic = ["version"]
-description = "Fast, reliable, and cheap sandboxes for coding agents."
+description = "Fast, cheap, and reliable sandboxes for coding agents."
 keywords = ["heaven", "sandbox", "coding agents", "linux"]
 readme = "README.md"
 license = "Apache-2.0"

@@ -3,6 +3,7 @@ import base64
 import gzip
 import hashlib
 import io
+import json
 import os
 import pathlib
 import stat
@@ -100,6 +101,27 @@ class FolderTest(HeavenTest):
         (target / "mine").unlink()
         self.assertEqual(tree(target), tree(source))
         self.assertEqual({path.name for path in top.iterdir()}, {"source", "target"})
+
+    def test_names_that_meet_on_this_disk_leave_the_first_and_name_the_others(self):
+        """The cases of contract.json that all SDKs share. The disk under the
+        test says which result is right."""
+        cases = json.loads((pathlib.Path(__file__).parent / "contract.json").read_text(encoding="utf-8"))["folders"]
+        self.assertTrue(cases)
+        for case in cases:
+            with self.subTest(case["name"]):
+                probe, target = self.scratch(), self.scratch()
+                (probe / case["alike"][0]).touch()
+                want = case["together" if os.path.lexists(probe / case["alike"][1]) else "apart"]
+                for name, content in case["here"]:
+                    (target / name).write_text(content)
+                items = [TOP] + [(FOLDER, name, "") if content == "/" else (LINK, name, content[3:]) if content.startswith("-> ") else
+                                 (FILE, name, content) for name, content in case["sent"]]
+                copied = self.holding(stream(items), sum(kind != FOLDER for kind, _, _ in items)).download("app", target)
+                self.assertEqual(copied, SandboxCopy(want["files"], want["skipped"], []))
+                for name, content in want["holds"].items():
+                    path = target / name
+                    self.assertEqual("-> " + os.readlink(path) if path.is_symlink() else "/" if path.is_dir() else path.read_text(), content, name)
+                self.assertEqual(len(tree(target)), len(want["holds"]), tree(target))
 
     def test_nothing_is_written_outside_the_target_whatever_the_stream_and_the_links_in_it_say(self):
         for what, *items in (

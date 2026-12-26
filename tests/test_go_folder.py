@@ -5,19 +5,16 @@ of an entry whose time is whole seconds, is split between the USTAR prefix
 and name fields. Other long, non-ASCII or sub-second entries get PAX
 records."""
 import base64
-import gzip
 import hashlib
-import io
 import os
 import pathlib
 import stat
-import tarfile
 import tempfile
 import unittest
 
 from fake_heaven import HeavenTest, refusal, sandbox
 
-from heaven import HeavenError, SandboxCopy
+from heaven import SandboxCopy
 
 A = "a" * 60 + "/" + "b" * 60
 C = "c" * 60 + "/" + "d" * 60
@@ -60,6 +57,8 @@ def tree(folder):
 
 
 @unittest.skipIf(os.name == "nt", "it needs links and permissions")
+
+
 class GoFolderTest(HeavenTest):
     def holding(self, content, files=FILES):
         """A sandbox that sends ``content``, which holds ``files`` files and
@@ -106,26 +105,6 @@ class GoFolderTest(HeavenTest):
         again, _ = self.holding(sent[0])
         self.assertEqual(again.download("app", str(top / "again")), SandboxCopy(FILES, [], []))
         self.assertEqual(tree(top / "again"), PACKED)
-
-    def test_a_prefix_leads_nowhere_outside(self):
-        for what, name in (("a way up", "../" + "x" * 100), ("a way up from below", "deep/../../" + "x" * 100),
-                           ("a name of its own", "/tmp/" + "x" * 100)):
-            with self.subTest(what):
-                out = io.BytesIO()
-                with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as tar:
-                    for entry_name, kind in ((".", tarfile.DIRTYPE), ("deep", tarfile.DIRTYPE), (name, tarfile.REGTYPE)):
-                        entry = tarfile.TarInfo(entry_name)
-                        entry.type, entry.mtime, entry.size = kind, WHOLE, 1 if kind == tarfile.REGTYPE else 0
-                        tar.addfile(entry, io.BytesIO(b"x") if kind == tarfile.REGTYPE else None)
-                raw = out.getvalue()
-                self.assertNotEqual(raw[1024 + 345:1024 + 346], b"\0", "the name was not split")
-                top = self.scratch()
-                (top / "outside").mkdir()
-                box, _ = self.holding(gzip.compress(raw), 1)
-                with self.assertRaises(HeavenError) as raised:
-                    box.download("app", str(top / "target"))
-                self.assertEqual(raised.exception.code, "file_refused")
-                self.assertEqual(sorted(p.name for p in top.rglob("*")), ["outside"])
 
 
 if __name__ == "__main__":

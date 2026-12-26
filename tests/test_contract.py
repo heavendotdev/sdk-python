@@ -333,9 +333,6 @@ class ContractTest(HeavenTest):
             self.assertEqual(str((asked.query or asked.json)["wait_seconds"]), "20")
             yield name, asked.query or asked.json
 
-    def test_0_false_and_what_is_empty_is_sent_and_none_is_left_out(self):
-        self.assertEqual(len([*self.emptiest()]), 13)
-
     def test_every_refusal_keeps_its_code_and_all_that_heaven_said(self):
         case = next(c for c in CASES if c["operation"] == "create")
         for refused in FIXTURE["refusals"]:

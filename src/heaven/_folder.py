@@ -19,6 +19,7 @@ import re
 import stat
 import tarfile
 import time
+import unicodedata
 import uuid
 import zlib
 from collections import deque
@@ -296,6 +297,10 @@ class _Unpacker:
         # something is made in a folder, its path must still lead to that
         # same folder.
         self._known: Dict[str, Optional[Tuple[int, int]]] = {}
+        # The names that were written, by what they have in common, and the
+        # names that were left out.
+        self._written: Dict[str, List[str]] = {}
+        self._left: Set[str] = set()
         self.files = 0
         self.skipped: List[str] = []
 
@@ -317,6 +322,9 @@ class _Unpacker:
                     self._known["."] = self._identity(".")
                     if entry.isreg():
                         self._file(os.path.basename(real), entry, tar)
+                elif _parent(name) in self._left or not entry.issym() and self._taken(name) and not (
+                        entry.isdir() and _is_folder(_look(self._at(name)))):  # two folders become one
+                    self._leave(name)
                 elif entry.isdir():
                     self._folder(name)
                     folders.append((name, entry))
@@ -326,7 +334,10 @@ class _Unpacker:
                     self._file(name, entry, tar)
         # Links come last, so nothing in the stream is ever written through one.
         for name, entry in links:
-            self._link(name, entry.linkname)
+            if self._taken(name):
+                self._leave(name)
+            else:
+                self._link(name, entry.linkname)
         # Folders get their own mode and time after everything inside them.
         for name, entry in reversed(folders):
             self._still(name)
@@ -338,6 +349,28 @@ class _Unpacker:
     def _identity(self, name: str) -> Optional[Tuple[int, int]]:
         found = _look(self._at(name))
         return (found.st_dev, found.st_ino) if found is not None and _is_folder(found) else None
+
+    def _taken(self, name: str) -> bool:
+        """Whether an earlier name of the stream has the place of this one.
+        macOS and Windows give README and readme one place, and macOS both
+        ways to write an accent. The disk decides about names that are alike."""
+        alike = unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
+        earlier = self._written.setdefault(alike, [])
+        found = _look(self._at(name)) if earlier else None
+        if found is not None:
+            for other in earlier:
+                there = _look(self._at(other))
+                if there is not None and os.path.samestat(there, found):
+                    return True
+        earlier.append(name)
+        return False
+
+    def _leave(self, name: str) -> None:
+        """Write nothing under this name. What is below a folder that is left
+        goes with it and is not named."""
+        if _parent(name) not in self._left:
+            self.skipped.append(name)
+        self._left.add(name)
 
     def _still(self, name: str) -> None:
         if self._known[name] is None or self._identity(name) != self._known[name]:

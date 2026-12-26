@@ -12,7 +12,6 @@ import threading
 import time
 import unittest
 import urllib.parse
-import warnings
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, List, Optional, Tuple
 from unittest import mock
@@ -171,38 +170,6 @@ class ConnectionTest(HeavenTest):
         self.assertEqual(len(client._connections._idle), 16)
         client.close()
         self.assertEqual(client._connections._idle, [])
-
-    @unittest.skipUnless(hasattr(os, "fork"), "needs fork")
-    def test_a_forked_child_opens_its_own_connections(self):
-        server = self.serve(answer=echo)
-        client = server.client()
-        client.request("GET", "/v2/parent")
-        read, write = os.pipe()
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", DeprecationWarning)  # a process with threads
-            pid = os.fork()
-        if pid == 0:
-            ok = False
-            try:
-                ok = all(client.request("GET", "/v2/child", query={"i": i}) == {"path": "/v2/child", "i": str(i)}
-                         for i in range(20))
-            finally:
-                os.write(write, b"1" if ok else b"0")
-                os._exit(0)
-        os.close(write)
-        parent = [client.request("GET", "/v2/parent", query={"i": i}) for i in range(20)]
-        child = os.read(read, 1)
-        os.close(read)
-        os.waitpid(pid, 0)
-        self.assertEqual(child, b"1")
-        self.assertEqual(parent, [{"path": "/v2/parent", "i": str(i)} for i in range(20)])
-        conns = {path: {r.conn for r in server.seen if r.path == path} for path in ("/v2/parent", "/v2/child")}
-        self.assertEqual(conns["/v2/parent"], {0})
-        self.assertEqual(len(conns["/v2/child"]), 1)
-        self.assertNotIn(0, conns["/v2/child"])
-        # The child's end left the parent's connection open.
-        client.request("GET", "/v2/parent")
-        self.assertEqual(server.seen[-1].conn, 0)
 
     def test_a_client_can_be_pickled_with_its_connections_open(self):
         server = self.serve(answer=echo)

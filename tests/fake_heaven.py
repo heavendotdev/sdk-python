@@ -89,7 +89,11 @@ class FakeHeaven:
                 pass
 
             def _serve(self) -> None:
-                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length)
+                if len(body) < length:  # the client went away, so this is no request
+                    self.close_connection = True
+                    return
                 url = urllib.parse.urlsplit(self.path)
                 alpn = self.request.selected_alpn_protocol() if isinstance(self.request, ssl.SSLSocket) else None
                 seen = Seen(self.command, url.path, dict(urllib.parse.parse_qsl(url.query)),

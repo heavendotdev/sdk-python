@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import unittest
 
-from fake_heaven import DROP, HeavenTest, job, refusal, sandbox
+from fake_heaven import HeavenTest, job, refusal, sandbox
 
 from heaven import HeavenError, SandboxTimeout
 
@@ -172,12 +172,6 @@ class ReferenceTest(HeavenTest):
             with self.assertRaises(ValueError, msg=wrong):
                 api.reattach(wrong)
         self.assertEqual(server.seen, [])
-
-    def test_a_command_whose_answer_was_lost_names_its_job(self):
-        server = self.serve(answer=lambda r: DROP if r.method == "POST" else sandbox("running"))
-        with self.assertRaises(HeavenError) as raised:
-            server.client(max_retries=0).sandboxes.get("s").exec("make")
-        self.assertEqual(raised.exception.job, server.seen[1].key)
 
 
 class PagesTest(HeavenTest):

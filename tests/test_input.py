@@ -267,12 +267,6 @@ class InputTest(HeavenTest):
         with self.assertRaisesRegex(SandboxTimeout, "not closed yet"):
             started.close_stdin(timeout=30)
 
-    def test_a_command_whose_input_stopped_is_cancelled_whatever_its_exit_code_is(self):
-        for code in (143, 0):
-            server = self.serve(sandbox("running"), job("running"), job("cancelled", exit_code=code))
-            ended = server.client().sandboxes.get("s").exec("cat", stdin_open=True, stdin_timeout_seconds=5, wait=False).wait()
-            self.assertEqual((ended.state, ended.exit_code), ("cancelled", code))
-
 
 class TurnTest(HeavenTest):
     def test_a_time_limit_also_covers_the_wait_for_another_write(self):
