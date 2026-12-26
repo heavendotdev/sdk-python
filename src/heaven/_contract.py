@@ -66,6 +66,21 @@ PROBLEM_CODES: Dict[str, int] = {
     "too_many_sandboxes": 429,
     "unavailable": 503,
 }
+#: The variables that coding agents set for the programs they run, and the agents'
+#: names.
+AGENTS: Tuple[Tuple[str, str], ...] = (
+    ("CLAUDECODE", "claude-code"),
+    ("CODEX_THREAD_ID", "codex"),
+    ("CODEX_SESSION_ID", "codex"),
+    ("CODEX_SANDBOX", "codex"),
+    ("CURSOR_AGENT", "cursor"),
+    ("GEMINI_CLI", "gemini-cli"),
+    ("COPILOT_AGENT_SESSION_ID", "copilot"),
+    ("OPENCODE", "opencode"),
+    ("OPENCODE_SESSION_ID", "opencode"),
+    ("CLINE_ACTIVE", "cline"),
+    ("GOOSE_TERMINAL", "goose"),
+)
 
 
 class Request(NamedTuple):
@@ -213,11 +228,11 @@ def resume_request(sandbox: str, *, idle_timeout_seconds: Optional[int] = None, 
                    body=_given(idle_timeout_seconds=idle_timeout_seconds, queue_timeout_seconds=queue_timeout_seconds, stop_after_seconds=stop_after_seconds, wait_seconds=wait_seconds))
 
 
-def update_request(sandbox: str, *, idle_timeout_seconds: Optional[int] = None, stop_after_seconds: Optional[int] = None) -> Request:
+def update_request(sandbox: str, *, idle_timeout_seconds: Optional[int] = None, labels: Optional[Mapping[str, str]] = None, stop_after_seconds: Optional[int] = None) -> Request:
     """PATCH /v2/sandboxes/{sandbox}"""
     return Request("update", "PATCH", f"/v2/sandboxes/{_id(sandbox, 'sandbox')}",
                    {},
-                   body=_given(idle_timeout_seconds=idle_timeout_seconds, stop_after_seconds=stop_after_seconds))
+                   body=_given(idle_timeout_seconds=idle_timeout_seconds, labels=None if labels is None else dict(labels), stop_after_seconds=stop_after_seconds))
 
 
 def cancel_request(run: str) -> Request:

@@ -2,6 +2,7 @@
 import inspect
 import os
 import pathlib
+import platform
 import subprocess
 import sys
 import unittest
@@ -10,7 +11,7 @@ from unittest import mock
 from fake_heaven import DROP, HeavenTest, refusal, sandbox
 
 import heaven.client
-from heaven import HeavenError
+from heaven import Heaven, HeavenError
 
 PASSING = {
     "a busy sandbox": (refusal(409, "sandbox_busy", retry_after_seconds=1), 1),
@@ -23,16 +24,16 @@ PASSING = {
 
 
 class RetryTest(HeavenTest):
-    def test_passing_trouble_is_sent_again_three_times_with_the_same_key(self):
+    def test_passing_trouble_is_sent_again_five_times_with_the_same_key(self):
         for name, (reply, asked) in PASSING.items():
             with self.subTest(name):
-                failures = 3
+                failures = 5
                 server = self.serve(answer=lambda r: reply if len(server.seen) <= failures else sandbox("running"))
                 self.assertEqual(server.client().sandboxes.create("web").state, "running")
-                self.assertEqual(len(server.seen), 4)
+                self.assertEqual(len(server.seen), 6)
                 self.assertEqual(len({r.key for r in server.seen}), 1)
-                self.assertEqual([r.json for r in server.seen], [{"name": "web"}] * 4)
-                for i, step in enumerate((0.5, 1, 2)):
+                self.assertEqual([r.json for r in server.seen], [{"name": "web"}] * 6)
+                for i, step in enumerate((0.5, 1, 2, 4, 5)):
                     waited = server.seen[i + 1].at - server.seen[i].at - asked
                     self.assertTrue(step / 2 - 0.001 <= waited <= step * 1.5 + 0.001, waited)
 
@@ -41,7 +42,7 @@ class RetryTest(HeavenTest):
                 with self.assertRaises(HeavenError) as raised:
                     server.client().sandboxes.create(idempotency_key="mine")
                 self.assertEqual(raised.exception.idempotency_key, "mine")
-                self.assertEqual(len(server.seen), 4)
+                self.assertEqual(len(server.seen), 6)
 
     def test_a_request_that_times_out_is_sent_again(self):
         for error in (TimeoutError("timed out"), heaven.client.socket.timeout("timed out")):
@@ -50,7 +51,7 @@ class RetryTest(HeavenTest):
                     heaven.Heaven("k").sandboxes.list()
             self.assertEqual(raised.exception.code, "no_answer")
             self.assertEqual(str(raised.exception), "Heaven did not answer in time. Try again in a moment.")
-            self.assertEqual(send.call_count, 4)
+            self.assertEqual(send.call_count, 6)
 
     def test_a_refusal_is_raised_at_once_with_its_details(self):
         for reply, expected in (
@@ -190,6 +191,28 @@ class RetryTest(HeavenTest):
         self.assertEqual(len(server.seen), 1)
         self.assertEqual(server.seen[0].headers["authorization"], "Bearer project-key")
         self.assertTrue(server.seen[0].key)
+
+    def test_a_request_says_which_system_and_agent_sent_it(self):
+        python = "python/%d.%d.%d" % sys.version_info[:3]
+        for env, agent, dnt in (
+            ({"CLAUDECODE": "1", "CURSOR_AGENT": "private"}, f"{sys.platform}; {platform.machine()}; {python}; claude-code", None),
+            ({"CURSOR_AGENT": "", "DO_NOT_TRACK": "0"}, f"{sys.platform}; {platform.machine()}; {python}", None),
+            ({"CLAUDECODE": "1", "DO_NOT_TRACK": "1"}, None, "1"),
+        ):
+            with self.subTest(env), mock.patch.dict(os.environ, env, clear=True):
+                server = self.serve((200, {}))
+                server.client().request("GET", "/v2/sandboxes")
+                sdk = f"heaven-python/{heaven.__version__}"
+                self.assertEqual(server.seen[0].headers["user-agent"], f"{sdk} ({agent})" if agent else sdk)
+                self.assertEqual(server.seen[0].headers.get("dnt"), dnt)
+
+    def test_a_key_read_from_a_file_works_and_a_broken_one_is_not_repeated(self):
+        server = self.serve((200, {}))
+        Heaven("project-key\n", base_url=server.client().base_url).request("GET", "/v2/sandboxes")
+        self.assertEqual(server.seen[0].headers["authorization"], "Bearer project-key")
+        with self.assertRaises(ValueError) as caught:
+            Heaven("hvn\nsecret", base_url=server.client().base_url)
+        self.assertNotIn("secret", str(caught.exception))
 
 
 class DefaultInstallTest(unittest.TestCase):

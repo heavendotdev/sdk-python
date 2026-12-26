@@ -6,7 +6,7 @@ import unittest
 
 from fake_heaven import DROP, HeavenTest, job, refusal, sandbox
 
-from heaven import HeavenError, SandboxFailed, SandboxTimeout
+from heaven import HeavenError, SandboxFailed, SandboxTimeout, __version__
 
 
 class SandboxesTest(HeavenTest):
@@ -579,7 +579,7 @@ class SandboxesTest(HeavenTest):
         self.assertEqual(server.lines[5], "POST /v2/sandboxes/s/previews/withdraw")
         # A program does not go through the page that signs people in.
         self.assertEqual((preview["origin"], box.previews()[0]["origin"]), ("https://3000-s.example.com", "https://8080-s.example.com"))
-        self.assertEqual(server.client().preview_headers(), {"Heaven-Api-Key": "project-key"})
+        self.assertEqual(server.client().preview_headers(), {"Heaven-Api-Key": "project-key", "User-Agent": "heaven-python/" + __version__})
         self.assertEqual(box.update(idle_timeout_seconds=0).status["idle_timeout_seconds"], 0)
         self.assertEqual((server.lines[7], server.seen[7].json), ("PATCH /v2/sandboxes/s", {"idle_timeout_seconds": 0}))
 

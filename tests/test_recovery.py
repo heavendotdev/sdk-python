@@ -105,14 +105,14 @@ class RecoveryTest(HeavenTest):
     def test_a_change_whose_answer_was_lost_is_sent_again_with_its_key_and_made_once(self):
         for change in CHANGES:
             with self.subTest(change):
-                server, line, call = self.start(change, outage={"reply": DROP, "everything": True})
+                server, line, call = self.start(change, outage={"reply": DROP, "seconds": 30, "everything": True})
                 self.began[:] = [self.clock.now]  # Heaven is away from the start.
                 with self.assertRaises(HeavenError) as raised:
                     call()
                 self.assertEqual(raised.exception.code, "no_answer")
                 key = raised.exception.idempotency_key
                 self.assertIn(f"Send it again with idempotency key {key}", raised.exception.message)
-                self.clock.now += 10
+                self.clock.now += 30
                 result = call(idempotency_key=key)
                 self.assertEqual((result.state, result.run), ("running", "r0"))
                 self.assertEqual({r.key for r in server.seen if r.method == "POST"}, {key})

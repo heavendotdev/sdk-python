@@ -9,6 +9,7 @@ import ipaddress
 import json
 import math
 import os
+import platform
 import random
 import socket
 import ssl
@@ -53,12 +54,30 @@ class _Again(Exception):
         self.error = error
 
 
+def _about(env: Mapping[str, str]) -> Dict[str, str]:
+    """The headers that say which SDK, system, Python and coding agent send a
+    request, or only the SDK after ``DO_NOT_TRACK``."""
+    sdk = f"heaven-python/{__version__}"
+    if env.get("DO_NOT_TRACK", "0") not in ("", "0"):
+        return {"User-Agent": sdk, "DNT": "1"}
+    words = [sys.platform, platform.machine(), "python/" + ".".join(map(str, sys.version_info[:3]))]
+    words += [name for variable, name in _contract.AGENTS if env.get(variable)][:1]
+    return {"User-Agent": f"{sdk} ({'; '.join(words)})"}
+
+
 class _Client:
     """What the clients share: whom they speak for, where, and for how long."""
 
     def __init__(self, api_key: Optional[str], domain: Optional[str], base_url: Optional[str],
                  timeout: Optional[float], max_retries: int) -> None:
         key = api_key if api_key is not None else os.environ.get("HEAVEN_API_KEY")
+        if key is not None:
+            # A key read from a file often ends in a newline. An error about
+            # any other character must not repeat the key.
+            key = key.strip()
+            if any(not "!" <= c <= "~" for c in key):
+                raise ValueError("The project key has a space or another character that keys do not have. "
+                                 "Copy the key again.")
         self._login: Optional[Tuple[str, str, str]] = None
         if key is None and base_url is None and domain is None:
             self._login = project_login()
@@ -72,6 +91,7 @@ class _Client:
         self._file_timeout = 90.0 if timeout is None else timeout
         self.max_retries = max_retries
         self._api_key = key
+        self._about = _about(os.environ)
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(base_url={self.base_url!r})"
@@ -95,7 +115,8 @@ class _Client:
         if self._login:
             raise ValueError("A private preview needs a project key. Set HEAVEN_API_KEY to one with the preview "
                              "permission. Your hvn sign-in opens previews only in a browser.")
-        return {"Heaven-Api-Key": self._api_key}
+        # Some sites refuse urllib's own User-Agent.
+        return {"Heaven-Api-Key": self._api_key, "User-Agent": f"heaven-python/{__version__}"}
 
 
 class Heaven(_Client):
@@ -111,9 +132,9 @@ class Heaven(_Client):
         timeout: seconds for one answer, before any wait that the request
             asks for. Defaults to 90 for sandbox files and 60 otherwise.
         max_retries: how many more times a request is sent when Heaven is
-            busy or restarting, or when the connection is lost. A change
-            always carries the same idempotency key, so it is never done
-            twice. Waits, streams and copies that have begun go on for up to
+            busy or restarting, or when the connection is lost. Defaults
+            to 5, which outlasts a restart of the API. A change always
+            carries the same idempotency key, so it is never done twice. Waits, streams and copies that have begun go on for up to
             5 minutes.
 
     The client keeps up to 16 connections open for the next requests, and
@@ -123,7 +144,7 @@ class Heaven(_Client):
     """
 
     def __init__(self, api_key: Optional[str] = None, *, domain: Optional[str] = None, base_url: Optional[str] = None,
-                 timeout: Optional[float] = None, max_retries: int = 3) -> None:
+                 timeout: Optional[float] = None, max_retries: int = 5) -> None:
         super().__init__(api_key, domain, base_url, timeout, max_retries)
         self._connections = _Connections(self.base_url, _proxy(self.base_url))
         from .sandboxes import Sandboxes
@@ -314,7 +335,7 @@ class _Call:
             "Authorization": "Bearer " + client._api_key,
             "Accept": "application/json",
             "Accept-Encoding": "gzip",
-            "User-Agent": f"heaven-python/{__version__}",
+            **client._about,
         }
         #: The key of a change. A read has none to send again.
         self._key: Optional[str] = None

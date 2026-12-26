@@ -201,11 +201,12 @@ class AsyncSandbox(BoxCore):
                                   queue_timeout_seconds=queue_timeout_seconds)
 
     async def update(self, *, idle_timeout_seconds: Optional[int] = None, stop_after_seconds: Optional[int] = None,
-                     idempotency_key: Optional[str] = None) -> AsyncSandbox:
-        """Change when this sandbox pauses or stops by itself, at any time.
-        What you leave out stays as it is, and 0 is never."""
+                     labels: Optional[Mapping[str, str]] = None, idempotency_key: Optional[str] = None) -> AsyncSandbox:
+        """Change this sandbox's labels, or when it pauses or stops by itself,
+        at any time. What you leave out stays as it is, and 0 is never. A
+        value in ``labels`` sets that label, and ``""`` removes it."""
         return await self._update(NATIVE, idempotency_key, idle_timeout_seconds=idle_timeout_seconds,
-                                  stop_after_seconds=stop_after_seconds)
+                                  stop_after_seconds=stop_after_seconds, labels=labels)
 
     async def fork(self, name: Optional[str] = None, *, labels: Optional[Mapping[str, str]] = None,
                    copy_labels: bool = False, idle_timeout_seconds: Optional[int] = None,

@@ -283,17 +283,18 @@ class Sandbox(BoxCore):
                                   queue_timeout_seconds=queue_timeout_seconds))
 
     def update(self, *, idle_timeout_seconds: Optional[int] = None, stop_after_seconds: Optional[int] = None,
-               idempotency_key: Optional[str] = None) -> Sandbox:
-        """Change when this sandbox pauses or stops by itself, at any time.
-        What you leave out stays as it is.
+               labels: Optional[Mapping[str, str]] = None, idempotency_key: Optional[str] = None) -> Sandbox:
+        """Change this sandbox's labels, or when it pauses or stops by itself,
+        at any time. What you leave out stays as it is.
 
         ``idle_timeout_seconds`` pauses it after this long without use. A
         running command, typing and an open connection are use. 0 means
         never. It stays with the sandbox. ``stop_after_seconds`` stops it
         this long after it started to run and keeps its files. 0 removes the
-        end time. It holds for one run."""
+        end time. It holds for one run. A value in ``labels`` sets that label,
+        and ``""`` removes it."""
         return block(self._update(BLOCKING, idempotency_key, idle_timeout_seconds=idle_timeout_seconds,
-                                  stop_after_seconds=stop_after_seconds))
+                                  stop_after_seconds=stop_after_seconds, labels=labels))
 
     def fork(self, name: Optional[str] = None, *, labels: Optional[Mapping[str, str]] = None,
              copy_labels: bool = False, idle_timeout_seconds: Optional[int] = None,

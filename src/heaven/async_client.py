@@ -41,7 +41,7 @@ class AsyncHeaven(_Client):
     """
 
     def __init__(self, api_key: Optional[str] = None, *, domain: Optional[str] = None, base_url: Optional[str] = None,
-                 timeout: Optional[float] = None, max_retries: int = 3) -> None:
+                 timeout: Optional[float] = None, max_retries: int = 5) -> None:
         try:
             import httpx
         except ImportError as error:
