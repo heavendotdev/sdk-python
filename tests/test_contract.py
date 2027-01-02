@@ -15,7 +15,7 @@ from heaven import HeavenError, _contract, _wire
 
 FIXTURE = json.loads((pathlib.Path(__file__).parent / "contract.json").read_text(encoding="utf-8"))
 OPERATIONS = {o["operation"]: o for o in FIXTURE["operations"]}
-CASES = [c for c in FIXTURE["cases"] if c["operation"] != "templates"]
+CASES = [c for c in FIXTURE["cases"] if c["operation"] not in ("templates", "feedback")]
 # What a newer Heaven could add to an answer.
 FUTURE = {"from_the_future": {"a": [1, None]}, "restarted_at": "2026-12-22T10:01:00Z"}
 
@@ -83,13 +83,17 @@ CALLS = {
 }
 # Operations without a public method, and why. A new operation fails the tests
 # until it is in one of the two.
-WITHOUT = {"templates": "client.request reads them. A sandbox needs a template only for its exact image."}
+WITHOUT = {
+    "templates": "client.request reads them. A sandbox needs a template only for its exact image.",
+    "feedback": "People send it with the CLI and agents over MCP.",
+}
 # The fields that no public call sends. A new one fails the tests until a call
 # offers it or it is named here.
 UNSENT = {
     # These wait in requests of their own, which a lost answer cannot repeat.
     **dict.fromkeys(("status", "create", "fork", "start", "stop", "pause", "resume"), {"wait_seconds"}),
     "exec": {"job"},  # the idempotency key
+    "snapshots": {"limit", "cursor"},  # it reads every page by itself
 }
 # The lists, which are read page by page, and what holds the entries of each.
 LISTS = {"list": "sandboxes", "jobs": "jobs", "fs_list": "entries", "fs_search": "entries"}
@@ -383,7 +387,7 @@ class ContractTest(HeavenTest):
             self.assertEqual((error.code, error.outcome_unknown), ("no_answer", True))
 
     def test_what_the_sdk_reads_is_what_the_contract_promises(self):
-        whole = {"project_info", "templates", "snapshot", "delete_snapshot", "download", "preview", "wallet", "storage"}
+        whole = {"project_info", "templates", "feedback", "snapshot", "delete_snapshot", "download", "preview", "wallet", "storage"}
         self.assertEqual(set(_wire._ANSWERS) | whole, set(OPERATIONS))
         for name, kind in _wire._ANSWERS.items():
             self.assertEqual(kind.__name__, OPERATIONS[name]["answer"])

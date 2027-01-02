@@ -34,10 +34,6 @@ jobs:
           python3 -m build
       - if: steps.version.outputs.published != 'true'
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
-        with:
-          # The project's upload token when the repository has one, else
-          # PyPI's trusted publishing.
-          password: ${{ secrets.PYPI_API_TOKEN }}
       - name: Tag
         env:
           VERSION: ${{ steps.version.outputs.version }}

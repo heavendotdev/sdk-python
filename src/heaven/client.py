@@ -38,7 +38,7 @@ RECONNECT = 300.0
 GRACE = 10.0
 # The most idle connections that a client keeps: as many as commands can run
 # in one sandbox at once.
-_KEEP = 16
+_KEEP = 60
 # How long an idle connection is kept, in seconds, as in Go. A router can
 # forget a quiet connection without a word, and a request on it would wait
 # for its timeout.

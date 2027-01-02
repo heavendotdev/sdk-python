@@ -1,6 +1,5 @@
 """What a copy writes on this computer, whatever the sandbox sends."""
 import base64
-import gzip
 import hashlib
 import io
 import json

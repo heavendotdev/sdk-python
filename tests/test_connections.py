@@ -152,8 +152,8 @@ class ConnectionTest(HeavenTest):
         self.assertEqual((wrong, len(server.seen)), ([], 16 * 25))
         self.assertLessEqual(len(server.peers), 16)
 
-    def test_at_most_16_idle_connections_are_kept(self):
-        gate = threading.Barrier(20, timeout=5)
+    def test_at_most_60_idle_connections_are_kept(self):
+        gate = threading.Barrier(64, timeout=5)
 
         def answer(r):
             gate.wait()
@@ -161,13 +161,13 @@ class ConnectionTest(HeavenTest):
 
         server = self.serve(answer=answer)
         client = server.client()
-        threads = [threading.Thread(target=client.request, args=("GET", "/v2/echo")) for _ in range(20)]
+        threads = [threading.Thread(target=client.request, args=("GET", "/v2/echo")) for _ in range(64)]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
-        self.assertEqual(len(server.peers), 20)
-        self.assertEqual(len(client._connections._idle), 16)
+        self.assertEqual(len(server.peers), 64)
+        self.assertEqual(len(client._connections._idle), 60)
         client.close()
         self.assertEqual(client._connections._idle, [])
 

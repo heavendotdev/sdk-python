@@ -36,6 +36,7 @@ PROBLEM_CODES: Dict[str, int] = {
     "not_found": 404,
     "path_not_found": 404,
     "method_not_allowed": 405,
+    "request_incomplete": 408,
     "name_taken": 409,
     "idempotency_key_reused": 409,
     "wrong_state": 409,
@@ -181,10 +182,10 @@ def snapshot_request(sandbox: str, *, snapshot: str, source_run: Optional[str] =
                    body=_given(snapshot=snapshot, source_run=source_run))
 
 
-def snapshots_request() -> Request:
+def snapshots_request(*, limit: Optional[int] = None, cursor: Optional[str] = None) -> Request:
     """GET /v2/snapshots"""
     return Request("snapshots", "GET", "/v2/snapshots",
-                   {}, idempotency="read")
+                   _given(limit=limit, cursor=cursor), idempotency="read")
 
 
 def delete_snapshot_request(snapshot: str) -> Request:
@@ -394,6 +395,13 @@ def jobs_request(sandbox: str, *, limit: Optional[int] = None, cursor: Optional[
                    _given(limit=limit, cursor=cursor), idempotency="read")
 
 
+def feedback_request(*, message: str, job: Optional[str] = None, sandbox: Optional[str] = None) -> Request:
+    """POST /v2/feedback"""
+    return Request("feedback", "POST", "/v2/feedback",
+                   {},
+                   body=_given(message=message, job=job, sandbox=sandbox))
+
+
 class Cost(TypedDict):
     per_hour_micros: int
     settled: bool
@@ -434,6 +442,11 @@ class FSPage(_FSPage, total=False):
 class FSStat(TypedDict):
     sandbox: str
     entry: FSEntry
+
+
+class FeedbackResult(TypedDict):
+    created_at: str
+    feedback: str
 
 
 class InputResult(TypedDict):
@@ -498,12 +511,12 @@ class PreviewList(TypedDict):
 class _Problem(TypedDict):
     #: Known values: invalid_request, unauthenticated, insufficient_credit, spending_cap_reached,
     #: budget_reached, permission_missing, forbidden, not_found, path_not_found, method_not_allowed,
-    #: name_taken, idempotency_key_reused, wrong_state, sandbox_busy, sandbox_outdated,
-    #: snapshot_uploading, snapshot_unavailable, save_failed, memory_saved, memory_unusable,
-    #: file_refused, path_exists, not_a_directory, directory_not_empty, text_not_found,
-    #: text_not_unique, file_changed, outcome_unknown, size_unavailable, cannot_be_placed,
-    #: domain_filter_unavailable, snapshot_lost, disk_lost, changed, too_large, too_many_requests,
-    #: too_many_starts, too_many_sandboxes, unavailable
+    #: request_incomplete, name_taken, idempotency_key_reused, wrong_state, sandbox_busy,
+    #: sandbox_outdated, snapshot_uploading, snapshot_unavailable, save_failed, memory_saved,
+    #: memory_unusable, file_refused, path_exists, not_a_directory, directory_not_empty,
+    #: text_not_found, text_not_unique, file_changed, outcome_unknown, size_unavailable,
+    #: cannot_be_placed, domain_filter_unavailable, snapshot_lost, disk_lost, changed, too_large,
+    #: too_many_requests, too_many_starts, too_many_sandboxes, unavailable
     code: str
     message: str
 
@@ -597,6 +610,7 @@ class Snapshot(TypedDict):
 
 
 class SnapshotList(TypedDict):
+    next_cursor: Optional[str]
     snapshots: List[Snapshot]
 
 

@@ -427,8 +427,14 @@ class ApiCore:
         return found
 
     async def _snapshots(self, io: Any) -> List[Dict[str, Any]]:
-        snapshots: List[Dict[str, Any]] = (await self._get(io, _contract.snapshots_request()))["snapshots"]
-        return snapshots
+        snapshots: List[Dict[str, Any]] = []
+        cursor = _Cursor()
+        while True:
+            reply = await self._get(io, _contract.snapshots_request(cursor=cursor.at))
+            snapshots += reply["snapshots"]
+            cursor.move(reply.get("next_cursor"))
+            if not cursor.at:
+                return snapshots
 
     async def _delete_snapshot(self, io: Any, name: str, idempotency_key: Optional[str]) -> Dict[str, Any]:
         reply: Dict[str, Any] = await send(io, self._client, _contract.delete_snapshot_request(name),

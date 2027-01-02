@@ -437,6 +437,13 @@ class SandboxesTest(HeavenTest):
         filters = {"state": "running,paused", "label": "team:web,env:test", "limit": "200"}
         self.assertEqual([r.query for r in server.seen], [filters, {**filters, "cursor": "more"}])
 
+    def test_snapshots_reads_every_page(self):
+        a, b = ({"snapshot": name, "state": "ready"} for name in "ab")
+        for last in ({"next_cursor": None}, {}):  # A Heaven from before pages has no next_cursor.
+            server = self.serve((200, {"snapshots": [a], "next_cursor": "more"}), (200, {"snapshots": [b], **last}))
+            self.assertEqual(server.client().sandboxes.snapshots(), [a, b])
+            self.assertEqual(server.lines, ["GET /v2/snapshots", "GET /v2/snapshots?cursor=more"])
+
     def test_a_snapshot_waits_for_the_stop_and_for_the_copy(self):
         uploads = [refusal(409, "snapshot_uploading", retry_after_seconds=1)] * 9 + [(200, {"snapshot": "base", "state": "ready"})]
 

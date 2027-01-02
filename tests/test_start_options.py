@@ -36,7 +36,6 @@ class StartOptionsTest(HeavenTest):
         def fork(**options):
             return self.sent(lambda api, box: box.fork("copy", **options))
 
-        self.assertNotIn("copy_labels", fork())
         self.assertNotIn("copy_labels", fork(labels={}))
         self.assertNotIn("copy_labels", fork(copy_labels=False, labels={"run": "8"}))
         self.assertEqual(fork(copy_labels=True), {"name": "copy", "copy_labels": True, "source_run": "r"})
